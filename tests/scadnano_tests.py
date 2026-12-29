@@ -3,6 +3,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import tomllib
 import unittest
 import re
 import io
@@ -18,11 +19,6 @@ import scadnano.origami_rectangle as rect
 import scadnano.modifications as mod
 
 from scadnano.scadnano import _convert_design_to_oxdna_system
-
-try:
-    import tomllib  # standard library from Python 3.11
-except ModuleNotFoundError:  # only on Python 3.10, which the CI matrix still covers
-    tomllib = None  # type: ignore[assignment]
 
 
 def strand_matching(strands: Iterable[sc.Strand], helix: int, forward: bool, start: int, end: int) -> sc.Strand:
@@ -56,8 +52,6 @@ class TestVersion(unittest.TestCase):
     """
 
     def test_version_matches_pyproject(self) -> None:
-        if tomllib is None:
-            self.skipTest("tomllib requires Python 3.11 or later")
         # Tests are run from the repository root; outside a checkout there is nothing to
         # compare against, and the installed metadata is authoritative by definition.
         pyproject = pathlib.Path("pyproject.toml")
@@ -8215,6 +8209,29 @@ class TestOxviewExport(unittest.TestCase):
         for i in range(28, 32):
             self.assertNotIn("bp", strands[2]["monomers"][i])
 
+    def test_circular_strand(self) -> None:
+        """Linear strands before and after the circular one check that IDs are offset correctly."""
+        design = sc.Design(helices=[sc.Helix(max_offset=40) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 20).move(5)
+        design.draw_strand(0, 0).move(8).cross(1).move(-8).as_circular()
+        design.draw_strand(0, 30).move(5)
+
+        strands = design.to_oxview_json()["systems"][0]["strands"]
+
+        self.assertEqual([(0, 4), (5, 20), (21, 25)], [(s["end5"], s["end3"]) for s in strands])
+        for strand in strands:
+            ids = [nuc["id"] for nuc in strand["monomers"]]
+            self.assertEqual(list(range(strand["end5"], strand["end3"] + 1)), ids)
+            # interior neighbors
+            self.assertEqual(ids[:-1], [nuc["n5"] for nuc in strand["monomers"][1:]])
+            self.assertEqual(ids[1:], [nuc["n3"] for nuc in strand["monomers"][:-1]])
+
+        for linear in (strands[0], strands[2]):
+            self.assertNotIn("n5", linear["monomers"][0])
+            self.assertNotIn("n3", linear["monomers"][-1])
+        self.assertEqual(20, strands[1]["monomers"][0]["n5"])
+        self.assertEqual(5, strands[1]["monomers"][-1]["n3"])
+
     def test_export_file(self):
         "Ensures that file export works, and writes a suitable JSON file that matches the output."
         self.maxDiff = None
@@ -8251,6 +8268,25 @@ class TestOxdnaExport(unittest.TestCase):
         self.EXPECTED_ADJ_NUC_CM_DIST2 = (2 * self.OX_BASE_DIST * math.sin(self.HELIX_ANGLE / 2)) ** 2 + (
             self.RISE_PER_BASE_PAIR * self.NM_TO_OX_UNITS
         ) ** 2
+
+    def test_circular_strand(self) -> None:
+        """Linear strands before and after the circular one check that IDs are offset correctly."""
+        design = sc.Design(helices=[sc.Helix(max_offset=40) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 20).move(5)
+        design.draw_strand(0, 0).move(8).cross(1).move(-8).as_circular()
+        design.draw_strand(0, 30).move(5)
+
+        _, top = design.to_oxdna_format()
+        lines = top.strip().split("\n")
+
+        self.assertEqual("26 3", lines[0])
+        # each line is: strand, base, 3' neighbor, 5' neighbor
+        expected = (
+            [f"1 T {i + 1 if i < 4 else -1} {i - 1 if i > 0 else -1}" for i in range(5)]
+            + [f"2 T {i + 1 if i < 20 else 5} {i - 1 if i > 5 else 20}" for i in range(5, 21)]
+            + [f"3 T {i + 1 if i < 25 else -1} {i - 1 if i > 21 else -1}" for i in range(21, 26)]
+        )
+        self.assertEqual(expected, lines[1:])
 
     def test_basic_design(self) -> None:
         """ 2 double strands of length 7 connected across helices.
