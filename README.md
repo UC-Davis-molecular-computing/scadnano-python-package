@@ -65,7 +65,7 @@ pip install scadnano
 Read below for troubleshooting suggestions if that didn't work.
 
 ### Getting Python
-The scadnano Python package requires Python version 3.10 or later.
+The scadnano Python package requires Python version 3.11 or later.
 
 To check your current version of Python, open a command line and type
 
@@ -124,11 +124,11 @@ It should say something like
 ```
 pip 19.3.1 from ...lib\site-packages\pip (python 3.8)
 ```
-If the version of Python at the end is Python 3.10 or higher, you are good. If it is version 2.7 or lower, type
+If the version of Python at the end is Python 3.11 or higher, you are good. If it is version 2.7 or lower, type
 ```
 pip3 --version
 ```
-If that works and shows Python 3.10 or higher, you are good, but you should type `pip3` in the subsequent instructions instead of `pip`.
+If that works and shows Python 3.11 or higher, you are good, but you should type `pip3` in the subsequent instructions instead of `pip`.
 
 
 

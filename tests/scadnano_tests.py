@@ -3,6 +3,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import tomllib
 import unittest
 import re
 import io
@@ -18,11 +19,6 @@ import scadnano.origami_rectangle as rect
 import scadnano.modifications as mod
 
 from scadnano.scadnano import _convert_design_to_oxdna_system
-
-try:
-    import tomllib  # standard library from Python 3.11
-except ModuleNotFoundError:  # only on Python 3.10, which the CI matrix still covers
-    tomllib = None  # type: ignore[assignment]
 
 
 def strand_matching(strands: Iterable[sc.Strand], helix: int, forward: bool, start: int, end: int) -> sc.Strand:
@@ -56,8 +52,6 @@ class TestVersion(unittest.TestCase):
     """
 
     def test_version_matches_pyproject(self) -> None:
-        if tomllib is None:
-            self.skipTest("tomllib requires Python 3.11 or later")
         # Tests are run from the repository root; outside a checkout there is nothing to
         # compare against, and the installed metadata is authoritative by definition.
         pyproject = pathlib.Path("pyproject.toml")
