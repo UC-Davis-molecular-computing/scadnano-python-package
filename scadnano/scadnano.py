@@ -8502,7 +8502,7 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                 "id": strand_count,
                 "class": "NucleicAcidStrand",
                 "end5": nuc_count,
-                "end3": nuc_count + len(oxdna_strand.nucleotides),
+                "end3": nuc_count + len(oxdna_strand.nucleotides) - 1,
                 "monomers": oxvnucs,
             }
             if use_strand_colors and (sc_strand.color is not None):
@@ -8510,7 +8510,8 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             else:
                 scolor = None
 
-            for index_in_strand, nuc in enumerate(oxdna_strand.nucleotides):
+            neighbors = oxdna_strand.neighbor_ids(nuc_count)
+            for nuc, (n5, n3) in zip(oxdna_strand.nucleotides, neighbors):
                 oxvnuc = {
                     "id": nuc_count,
                     "p": [nuc.r.x, nuc.r.y, nuc.r.z],
@@ -8520,10 +8521,10 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                     "type": nuc.base,
                     "cluster": 1,
                 }
-                if index_in_strand != 0:
-                    oxvnuc["n5"] = nuc_count - 1
-                if index_in_strand != len(oxdna_strand.nucleotides) - 1:
-                    oxvnuc["n3"] = nuc_count + 1
+                if n5 is not None:
+                    oxvnuc["n5"] = n5
+                if n3 is not None:
+                    oxvnuc["n3"] = n3
                 if use_strand_colors and (scolor is not None):
                     oxvnuc["color"] = scolor
                 nuc_count += 1
@@ -10148,9 +10149,25 @@ class _OxdnaNucleotide:
 @dataclass(frozen=True)
 class _OxdnaStrand:
     nucleotides: list[_OxdnaNucleotide] = field(default_factory=list)
+    # whether the last nucleotide is bonded to the first
+    circular: bool = False
 
     def join(self, other: "_OxdnaStrand") -> "_OxdnaStrand":
-        return _OxdnaStrand(self.nucleotides + other.nucleotides)
+        return _OxdnaStrand(self.nucleotides + other.nucleotides, circular=self.circular)
+
+    def neighbor_ids(self, first_id: int) -> list[tuple[int | None, int | None]]:
+        """
+        Returns (5' neighbor ID, 3' neighbor ID) of each nucleotide, in 5' to 3' order, where the
+        nucleotides of this strand have consecutive IDs starting at `first_id`.
+        None means no neighbor, which occurs only at the ends of a linear strand.
+        """
+        last_id = first_id + len(self.nucleotides) - 1
+        neighbors: list[tuple[int | None, int | None]] = []
+        for nuc_id in range(first_id, last_id + 1):
+            n5 = nuc_id - 1 if nuc_id != first_id else (last_id if self.circular else None)
+            n3 = nuc_id + 1 if nuc_id != last_id else (first_id if self.circular else None)
+            neighbors.append((n5, n3))
+        return neighbors
 
 
 # represents an oxDNA system and contains a list of strands
@@ -10195,19 +10212,14 @@ class _OxdnaSystem:
         for strand in self.strands:
             strand_count += 1
 
-            nuc_index = 0
-            for nuc in strand.nucleotides:
-                n5 = nuc_count - 1
-                n3 = nuc_count + 1
+            neighbors = strand.neighbor_ids(nuc_count)
+            for nuc, (n5, n3) in zip(strand.nucleotides, neighbors):
                 nuc_count += 1
 
-                if nuc_index == 0:
-                    n5 = -1
-                if nuc_index == len(strand.nucleotides) - 1:
-                    n3 = -1
-                nuc_index += 1
-
-                top_list.append(f"{strand_count} {nuc.base} {n3} {n5}")
+                # oxDNA uses -1 to mean no neighbor
+                n5_top = -1 if n5 is None else n5
+                n3_top = -1 if n3 is None else n3
+                top_list.append(f"{strand_count} {nuc.base} {n3_top} {n5_top}")
                 dat_list.append(
                     f"{nuc.r.x} {nuc.r.y} {nuc.r.z} "
                     + f"{nuc.b.x} {nuc.b.y} {nuc.b.z} "
@@ -10474,7 +10486,7 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
             else:
                 raise ValueError(f"unsupported substrand type {domain}")
 
-        sstrand = _OxdnaStrand()
+        sstrand = _OxdnaStrand(circular=strand.circular)
         # process loopouts and join strands
         for i in range(len(strand_domains)):
             dstrand, is_loopout = strand_domains[i]
