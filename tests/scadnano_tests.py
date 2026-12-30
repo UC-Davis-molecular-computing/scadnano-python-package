@@ -9965,6 +9965,36 @@ class TestHelixRollRelax(unittest.TestCase):
         self.assertAlmostEqual((180 - 7 * 360 / 10) % 360, design.helices[2].roll)
         self.assertAlmostEqual((0 - 150 - 7 * 360 / 10) % 360, design.helices[3].roll)
 
+    def test_circular_strand_crossover_from_last_to_first_domain(self) -> None:
+        """See https://github.com/UC-Davis-molecular-computing/scadnano/issues/1200"""
+
+        def new_design() -> sc.Design:
+            return sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+
+        circular = new_design()
+        circular.draw_strand(0, 0).move(16).cross(1).move(-16).as_circular()
+        helices = circular.helices
+        self.assertCountEqual([(1, 0, True), (1, 15, True)], helices[0].crossover_addresses(helices))
+        self.assertCountEqual([(0, 0, False), (0, 15, False)], helices[1].crossover_addresses(helices))
+
+        # relaxed rolls should be the same as if the same two crossovers were on two linear strands
+        linear = new_design()
+        linear.draw_strand(0, 8).move(8).cross(1).move(-8)
+        linear.draw_strand(1, 8).move(-8).cross(0).move(8)
+        circular.relax_helix_rolls()
+        linear.relax_helix_rolls()
+        for idx in range(2):
+            self.assertAlmostEqual(linear.helices[idx].roll, circular.helices[idx].roll)
+
+    def test_circular_strand_with_loopout_and_with_one_domain(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(3)], grid=sc.square)
+        design.draw_strand(0, 0).move(16).loopout(1, 3).move(-16).as_circular()
+        design.draw_strand(2, 0).move(16).as_circular()
+        self.assertEqual([(1, 0, True)], design.helices[0].crossover_addresses(design.helices))
+        # crossover from helix to itself
+        self.assertEqual(2, len(design.helices[2].crossover_addresses(design.helices)))
+        self.assertEqual([], design.helices[2].crossover_addresses(design.helices, allow_intrahelix=False))
+
     def test_helix_crossover_addresses_3_helix_3_strand(self) -> None:
         xs0 = self.design3helix3strand.helices[0].crossover_addresses(self.design3helix3strand.helices)
         self.assertEqual(len(xs0), 3)
