@@ -9560,7 +9560,8 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
         """
         for helix in self.helices.values():
             helix_group = self.groups[helix.group]
-            helix.relax_roll(self.helices, helix_group.grid, self.geometry)
+            geometry = self.geometry if helix_group.geometry is None else helix_group.geometry
+            helix.relax_roll(self.helices, helix_group.grid, geometry)
 
     # Copied from cadnano2
     # honeycomb - https://github.com/douglaslab/cadnano2/blob/239ecc851407b64b44a8a4bdecdd5eb4848868f5/cadnano2/model/parts/honeycombpart.py#L44C1-L50C14

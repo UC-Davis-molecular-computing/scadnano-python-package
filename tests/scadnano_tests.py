@@ -9797,6 +9797,26 @@ class TestHelixRollRelax(unittest.TestCase):
         self.assertAlmostEqual(0, sc.angle_distance(angle0, 180))
         self.assertAlmostEqual(0, sc.angle_distance(angle1, 0))
 
+    def test_relax_uses_helix_group_geometry(self) -> None:
+        """Each group should use its own geometry if it has one, and the design's geometry otherwise."""
+        helices = [sc.Helix(max_offset=20, grid_position=(0, i % 2), group=f"g{i // 2}") for i in range(4)]
+        group_geometry = sc.Geometry(bases_per_turn=12, minor_groove_angle=120)
+        groups = {
+            "g0": sc.HelixGroup(grid=sc.square, geometry=group_geometry),
+            "g1": sc.HelixGroup(grid=sc.square),
+        }
+        design = sc.Design(helices=helices, groups=groups, geometry=sc.Geometry(bases_per_turn=10))
+        design.draw_strand(0, 0).move(8).cross(1).move(-8)
+        design.draw_strand(2, 0).move(8).cross(3).move(-8)
+
+        design.relax_helix_rolls()
+
+        # crossovers are at offset 7
+        self.assertAlmostEqual((180 - 7 * 360 / 12) % 360, design.helices[0].roll)
+        self.assertAlmostEqual((0 - 120 - 7 * 360 / 12) % 360, design.helices[1].roll)
+        self.assertAlmostEqual((180 - 7 * 360 / 10) % 360, design.helices[2].roll)
+        self.assertAlmostEqual((0 - 150 - 7 * 360 / 10) % 360, design.helices[3].roll)
+
     def test_helix_crossover_addresses_3_helix_3_strand(self) -> None:
         xs0 = self.design3helix3strand.helices[0].crossover_addresses(self.design3helix3strand.helices)
         self.assertEqual(len(xs0), 3)
