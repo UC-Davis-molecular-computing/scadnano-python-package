@@ -10631,6 +10631,7 @@ def _compute_extension_nucleotides(
     step_rot = -360 / geometry.bases_per_turn
 
     adj_dom = strand.domains[1] if is_5p else strand.domains[-2]
+    assert isinstance(adj_dom, Domain)
     adj_helix = design.helices[adj_dom.helix]
     offset = adj_dom.offset_5p() if is_5p else adj_dom.offset_3p()  # offset of attached end of domain
 
@@ -10646,6 +10647,13 @@ def _compute_extension_nucleotides(
 
     # rotate normal by angle about the forward vector to get vector pointing at backbone at attached_offset
     mod = mod_map[adj_dom.helix][offset - adj_helix.min_offset]
+    if is_5p == adj_dom.forward:
+        # The extension is attached to the left end of adj_dom. mod includes an insertion or deletion at offset, but
+        # the leftmost base comes before it.
+        if offset in adj_dom.deletions:
+            mod += 1
+        else:
+            mod -= sum(length for ins_offset, length in adj_dom.insertions if ins_offset == offset)
     cen = origin_ + forward * (offset + mod) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
     # helix roll is defined at min_offset, so count rotation from there
     norm = normal.rotate(step_rot * (offset - adj_helix.min_offset + mod), forward)
