@@ -2433,7 +2433,14 @@ class Domain(_JSONSerializable):
         # internal modification. At an offset where the number of bases changes, the leftmost bases (on the
         # helix, for both forward and reverse domains) are kept. Bases after those are removed, or added as
         # wildcards.
+        strand = self.strand()
         seq = self.dna_sequence
+        if seq is None and len(strand.modifications_int) == 0:
+            # nothing to keep, so skip the work below, which takes time proportional to the length of this Domain
+            self.deletions = deletions
+            self.insertions = insertions
+            return
+
         old_length = self.dna_length()
         offsets_outside = [
             offset for offset in self.deletions + self.insertion_offsets() if not self.contains_offset(offset)
@@ -2445,7 +2452,6 @@ class Domain(_JSONSerializable):
             self.insertions = insertions
             return
 
-        strand = self.strand()
         old_num_bases = self._num_bases_at_offsets()
         # index of this Domain's first base in the Strand's DNA sequence
         start_idx = self.get_seq_start_idx()
