@@ -7,6 +7,7 @@ import tomllib
 import unittest
 import re
 import io
+import itertools
 import contextlib
 import json
 import math
@@ -15,6 +16,7 @@ from typing import Iterable, Union, Dict, Any
 import openpyxl  # type: ignore
 
 import scadnano as sc
+import scadnano.scadnano as sc_internal
 import scadnano.origami_rectangle as rect
 import scadnano.modifications as mod
 
@@ -8317,6 +8319,38 @@ class TestOxdnaExport(unittest.TestCase):
         self.EXPECTED_ADJ_NUC_CM_DIST2 = (2 * self.OX_BASE_DIST * math.sin(self.HELIX_ANGLE / 2)) ** 2 + (
             self.RISE_PER_BASE_PAIR * self.NM_TO_OX_UNITS
         ) ** 2
+
+    def test_extension_next_to_insertion_or_deletion(self) -> None:
+        """The extension should point away from the helix at the base next to it."""
+        for forward, is_5p in itertools.product([True, False], repeat=2):
+            for insertion_length, deletion in [(0, False), (2, False), (0, True)]:
+                with self.subTest(
+                    forward=forward, is_5p=is_5p, insertion_length=insertion_length, deletion=deletion
+                ):
+                    design = sc.Design(helices=[sc.Helix(min_offset=2, max_offset=20)], grid=sc.square)
+                    # domain has offsets 4 to 11; extension is attached at offset 4 or 11
+                    offset = 4 if forward == is_5p else 11
+                    builder = design.draw_strand(0, 4 if forward else 12)
+                    if is_5p:
+                        builder.extension_5p(1)
+                    builder.move(8 if forward else -8)
+                    if insertion_length > 0:
+                        builder.with_insertions((offset, insertion_length))
+                    if deletion:
+                        builder.with_deletions(offset)
+                    if not is_5p:
+                        builder.extension_3p(1)
+
+                    nucleotides = sc_internal._convert_design_to_oxdna_system(design).strands[0].nucleotides
+                    self.assertEqual(9 + insertion_length - (1 if deletion else 0), len(nucleotides))
+                    if is_5p:
+                        extension, attached = nucleotides[0], nucleotides[1]
+                    else:
+                        extension, attached = nucleotides[-1], nucleotides[-2]
+                    expected_center = attached.center + attached.normal
+                    self.assertAlmostEqual(expected_center.x, extension.center.x)
+                    self.assertAlmostEqual(expected_center.y, extension.center.y)
+                    self.assertAlmostEqual(expected_center.z, extension.center.z)
 
     def test_circular_strand(self) -> None:
         """Linear strands before and after the circular one check that IDs are offset correctly."""
