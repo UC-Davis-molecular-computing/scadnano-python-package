@@ -2432,6 +2432,63 @@ class Domain(_JSONSerializable):
         """Number of bases in this Domain."""
         return self.end - self.start - len(self.deletions) + self._num_insertions()
 
+    def _num_bases_at_offsets(self) -> list[int]:
+        # number of bases at each offset of this Domain, from left to right
+        num_bases = [1] * (self.end - self.start)
+        for offset in self.deletions:
+            num_bases[offset - self.start] -= 1
+        for offset, length in self.insertions:
+            num_bases[offset - self.start] += length
+        return num_bases
+
+    def _replace_insertions_deletions(self, deletions: list[int], insertions: list[tuple[int, int]]) -> None:
+        # Sets self.deletions and self.insertions, so that every other base of the Strand keeps its DNA and its
+        # internal modification. At an offset where the number of bases changes, the leftmost bases (on the
+        # helix, for both forward and reverse domains) are kept. Bases after those are removed, or added as
+        # wildcards.
+        seq = self.dna_sequence
+        old_length = self.dna_length()
+        offsets_outside = [
+            offset for offset in self.deletions + self.insertion_offsets() if not self.contains_offset(offset)
+        ]
+        if len(offsets_outside) > 0 or (seq is not None and len(seq) != old_length):
+            # This Domain was already inconsistent, e.g., self.insertions was set directly after assigning DNA, or
+            # Design.set_end moved the end past a deletion. So it is not known which base is at which offset.
+            self.deletions = deletions
+            self.insertions = insertions
+            return
+
+        strand = self.strand()
+        old_num_bases = self._num_bases_at_offsets()
+        # index of this Domain's first base in the Strand's DNA sequence
+        start_idx = self.get_seq_start_idx()
+
+        self.deletions = deletions
+        self.insertions = insertions
+
+        # for each new base, index in this Domain of the same base before the change, or None if there is none
+        old_idxs: list[int | None] = []
+        old_idx = 0
+        for num_old, num_new in zip(old_num_bases, self._num_bases_at_offsets()):
+            old_idxs.extend(old_idx + i if i < num_old else None for i in range(num_new))
+            old_idx += num_old
+        if not self.forward:
+            old_idxs = [None if idx is None else old_length - 1 - idx for idx in reversed(old_idxs)]
+
+        if seq is not None:
+            self.dna_sequence = "".join(DNA_base_wildcard if idx is None else seq[idx] for idx in old_idxs)
+
+        length_increase = self.dna_length() - old_length
+        new_mods: dict[int, ModificationInternal] = {}
+        for idx, mod in strand.modifications_int.items():
+            if idx < start_idx:
+                new_mods[idx] = mod
+            elif idx >= start_idx + old_length:
+                new_mods[idx + length_increase] = mod
+            elif idx - start_idx in old_idxs:  # otherwise the modified base was removed
+                new_mods[start_idx + old_idxs.index(idx - start_idx)] = mod
+        strand.modifications_int = new_mods
+
     def dna_length_in(self, left: int, right: int) -> int:
         """Number of bases in this Domain between offsets `left` and `right` (INCLUSIVE)."""
         if not left <= right + 1:
@@ -7723,23 +7780,63 @@ class Design(_JSONSerializable):
     #  domains on the same helix)
 
     def add_deletion(self, helix: int, offset: int) -> None:
-        """Adds a deletion to every :class:`scadnano.Strand` at the given helix and base offset."""
-        domains = self.domains_at(helix, offset)
+        """Adds a deletion to every :class:`scadnano.Strand` at the given helix and base offset.
+
+        If a :any:`Strand` has a DNA sequence, the base at `offset` is removed from it (the rightmost one, if
+        there is also an insertion at `offset`). All other bases keep their DNA and internal modifications."""
+        for domain in self._domains_at_nonempty(helix, offset):
+            if offset not in domain.deletions:
+                domain._replace_insertions_deletions(domain.deletions + [offset], domain.insertions)
+
+    def remove_deletion(self, helix: int, offset: int) -> None:
+        """Removes the deletion from every :class:`scadnano.Strand` at the given helix and base offset.
+
+        If a :any:`Strand` has a DNA sequence, the new base at `offset` is :py:const:`DNA_base_wildcard`.
+        All other bases keep their DNA and internal modifications.
+
+        :raises IllegalDesignError:
+            if there is no deletion at `offset` on `helix`"""
+        domains = [domain for domain in self._domains_at_nonempty(helix, offset) if offset in domain.deletions]
         if len(domains) == 0:
-            raise IllegalDesignError(f"no domains are at helix {helix} offset {offset}")
+            raise IllegalDesignError(f"no deletions are at helix {helix} offset {offset}")
         for domain in domains:
-            if domain.contains_offset(offset):
-                domain.deletions.append(offset)
+            domain._replace_insertions_deletions([d for d in domain.deletions if d != offset], domain.insertions)
 
     def add_insertion(self, helix: int, offset: int, length: int) -> None:
         """Adds an insertion with the given length to every :class:`scadnano.Strand`
-        at the given helix and base offset, with the given length."""
+        at the given helix and base offset, with the given length.
+
+        If a :any:`Strand` has a DNA sequence, the new bases are :py:const:`DNA_base_wildcard`, and are to the
+        right of the existing base at `offset` (so for a reverse :any:`Domain`, they are before it in 5' to 3'
+        order). All other bases keep their DNA and internal modifications."""
+        for domain in self._domains_at_nonempty(helix, offset):
+            domain._replace_insertions_deletions(domain.deletions, domain.insertions + [(offset, length)])
+
+    def remove_insertion(self, helix: int, offset: int) -> None:
+        """Removes the insertion from every :class:`scadnano.Strand` at the given helix and base offset.
+
+        If a :any:`Strand` has a DNA sequence, the leftmost base at `offset` is kept (for a reverse
+        :any:`Domain`, this is the last of them in 5' to 3' order), and the others are removed. If there is also
+        a deletion at `offset`, no base is kept.
+        All other bases keep their DNA and internal modifications.
+
+        :raises IllegalDesignError:
+            if there is no insertion at `offset` on `helix`"""
+        domains = [
+            domain for domain in self._domains_at_nonempty(helix, offset) if offset in domain.insertion_offsets()
+        ]
+        if len(domains) == 0:
+            raise IllegalDesignError(f"no insertions are at helix {helix} offset {offset}")
+        for domain in domains:
+            domain._replace_insertions_deletions(
+                domain.deletions, [ins for ins in domain.insertions if ins[0] != offset]
+            )
+
+    def _domains_at_nonempty(self, helix: int, offset: int) -> list[Domain]:
         domains = self.domains_at(helix, offset)
         if len(domains) == 0:
             raise IllegalDesignError(f"no domains are at helix {helix} offset {offset}")
-        for domain in domains:
-            if domain.contains_offset(offset):
-                domain.insertions.append((offset, length))
+        return domains
 
     def set_start(self, domain: Domain, start: int) -> None:
         """Sets ``Domain.start`` to `start`."""
