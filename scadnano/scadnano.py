@@ -1891,6 +1891,10 @@ class Helix(_JSONSerializable):
         """
         Computes the backbone angle at *offset* for the strand in the direction given by *forward*.
 
+        :data:`Helix.roll` is the backbone angle of the forward strand at :data:`Helix.min_offset`.
+        Each base from there up to (but not including) *offset* rotates the backbone further,
+        accounting for insertions and deletions in the :any:`Domain`'s on this :any:`Helix`.
+
         :param offset:
             offset on this helix
         :param forward:
@@ -1901,11 +1905,25 @@ class Helix(_JSONSerializable):
             backbone angle at *offset* for the strand in the direction given by *forward*.
         """
         degrees_per_base = 360 / geometry.bases_per_turn
-        angle = self.roll + offset * degrees_per_base
+        angle = self.roll + self._num_bases_before_offset(offset) * degrees_per_base
         if not forward:
             angle += geometry.minor_groove_angle
         angle %= 360
         return angle
+
+    def _num_bases_before_offset(self, offset: int) -> int:
+        # Number of bases from min_offset (inclusive) to offset (exclusive), including insertions and deletions.
+        # Sets are used so that an insertion/deletion shared by the forward and reverse domains counts once.
+        deletions = {
+            deletion for domain in self.domains for deletion in domain.deletions if self.min_offset <= deletion < offset
+        }
+        insertions = {
+            (ins_offset, length)
+            for domain in self.domains
+            for ins_offset, length in domain.insertions
+            if self.min_offset <= ins_offset < offset
+        }
+        return offset - self.min_offset - len(deletions) + sum(length for _, length in insertions)
 
     def crossover_addresses(
         self, helices: dict[int, Helix], allow_intrahelix: bool = True, allow_intergroup: bool = True

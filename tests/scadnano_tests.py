@@ -9743,6 +9743,60 @@ class TestHelixRollRelax(unittest.TestCase):
         self.assertAlmostEqual(exp_h0_roll, design2h.helices[0].roll)
         self.assertAlmostEqual(exp_h1_roll, design2h.helices[1].roll)
 
+    def test_backbone_angle_at_offset_starts_at_min_offset(self) -> None:
+        helix = sc.Helix(min_offset=2, max_offset=20, roll=30)
+        geometry = sc.Geometry()
+        self.assertAlmostEqual(30, helix.backbone_angle_at_offset(2, True, geometry))
+        self.assertAlmostEqual(180, helix.backbone_angle_at_offset(2, False, geometry))
+        self.assertAlmostEqual(30 + 7 * 360 / 10.5, helix.backbone_angle_at_offset(9, True, geometry))
+
+    def test_backbone_angle_at_offset_insertions_deletions(self) -> None:
+        """
+        Insertions and deletions count only at offsets strictly before the given offset, and those
+        shared by the forward and reverse domains count only once.
+        """
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).move(20)
+        design.draw_strand(0, 20).move(-20)
+        design.add_deletion(0, 4)
+        design.add_insertion(0, 6, 3)
+        helix = design.helices[0]
+        for domain in helix.domains:
+            self.assertEqual([4], domain.deletions)
+            self.assertEqual([(6, 3)], domain.insertions)
+
+        for offset, num_bases in [(4, 4), (5, 4), (6, 5), (7, 9), (9, 11)]:
+            with self.subTest(offset=offset):
+                expected = num_bases * 360 / 10.5 % 360
+                actual = helix.backbone_angle_at_offset(offset, True, design.geometry)
+                self.assertAlmostEqual(expected, actual)
+
+    def test_relax_insertions_deletions_min_offset(self) -> None:
+        """
+        min_offset is 2 on both helices; helix 0 has a deletion (X) at 4 and 3 insertions (I) at 6
+          0123456789
+        0   [-X-I--+
+                   |
+        1   <------+
+        """
+        helices = [sc.Helix(min_offset=2, max_offset=20) for _ in range(2)]
+        design = sc.Design(helices=helices, grid=sc.square)
+        design.draw_strand(0, 2).move(8).cross(1).move(-8)
+        design.add_deletion(0, 4)
+        design.add_insertion(0, 6, 3)
+
+        design.relax_helix_rolls()
+
+        # from offset 2 up to offset 9 there are 7 - 1 + 3 = 9 bases on helix 0, and 7 on helix 1
+        self.assertAlmostEqual((180 - 9 * 360 / 10.5) % 360, design.helices[0].roll)
+        self.assertAlmostEqual((0 - 150 - 7 * 360 / 10.5) % 360, design.helices[1].roll)
+
+        # backbones point at each other: helix 1 is below helix 0
+        angle0 = design.helices[0].backbone_angle_at_offset(9, True, design.geometry)
+        angle1 = design.helices[1].backbone_angle_at_offset(9, False, design.geometry)
+        self.assertAlmostEqual(0, sc.angle_distance(angle0, 180))
+        self.assertAlmostEqual(0, sc.angle_distance(angle1, 0))
+
     def test_helix_crossover_addresses_3_helix_3_strand(self) -> None:
         xs0 = self.design3helix3strand.helices[0].crossover_addresses(self.design3helix3strand.helices)
         self.assertEqual(len(xs0), 3)
