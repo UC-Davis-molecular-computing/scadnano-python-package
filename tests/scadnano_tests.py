@@ -5480,6 +5480,55 @@ class TestJSON(unittest.TestCase):
         strand = design.strands[0]
         self.assertEqual("staple1 strand level", strand.name)
 
+    @staticmethod
+    def _design_json_str_with_strand_fields(**strand_fields: Any) -> str:
+        return json.dumps(
+            {
+                "version": "0.22.0",
+                "grid": "square",
+                "helices": [{"grid_position": [0, 0], "max_offset": 16}],
+                "strands": [
+                    {
+                        "color": "#f74308",
+                        **strand_fields,
+                        "domains": [{"helix": 0, "forward": True, "start": 0, "end": 8}],
+                    }
+                ],
+            }
+        )
+
+    def test_vendor_fields_import__current_and_legacy_keys(self) -> None:
+        # https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/354
+        # "vendor_fields" is written by the web interface (and now by this package),
+        # "vendor" was written by this package from v0.19.0 to v0.22.0, and "idt" was written by both before that
+        fields = {"scale": "100nm", "purification": "HPLC", "plate": "plate1", "well": "A1"}
+        for key in ["vendor_fields", "vendor", "idt"]:
+            with self.subTest(key=key):
+                json_str = self._design_json_str_with_strand_fields(**{key: fields})
+                design = sc.Design.from_scadnano_json_str(json_str)
+                self.assertEqual(sc.VendorFields(**fields), design.strands[0].vendor_fields)
+
+    def test_vendor_fields_import__current_key_takes_precedence_over_legacy(self) -> None:
+        # The web interface preserves "vendor" as an unrecognized field, so a file can have both keys.
+        json_str = self._design_json_str_with_strand_fields(
+            vendor={"scale": "25nm", "purification": "STD"},
+            vendor_fields={"scale": "100nm", "purification": "HPLC"},
+        )
+        design = sc.Design.from_scadnano_json_str(json_str)
+        self.assertEqual(sc.VendorFields(scale="100nm", purification="HPLC"), design.strands[0].vendor_fields)
+
+    def test_vendor_fields_export__uses_same_key_as_web_interface(self) -> None:
+        fields = {"scale": "100nm", "purification": "HPLC", "plate": "plate1", "well": "A1"}
+        design = sc.Design(helices=[sc.Helix(max_offset=16)], grid=sc.square)
+        design.draw_strand(0, 0).move(8).with_vendor_fields(**fields)
+
+        strand_json = json.loads(design.to_json())["strands"][0]
+
+        # literal keys, not the constants in scadnano.py, since these must match the web interface
+        self.assertEqual(fields, strand_json["vendor_fields"])
+        self.assertNotIn("vendor", strand_json)
+        self.assertNotIn("idt", strand_json)
+
     def test_Helix_major_tick_start_default_min_offset(self) -> None:
         helices = [
             sc.Helix(min_offset=10, max_offset=100),

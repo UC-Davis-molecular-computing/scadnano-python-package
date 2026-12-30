@@ -963,8 +963,9 @@ dna_sequence_key = "sequence"
 legacy_dna_sequence_keys = ["dna_sequence"]  # support legacy names for these ideas
 domains_key = "domains"
 legacy_domains_keys = ["substrands"]  # support legacy names for these ideas
-vendor_key = "vendor"
-legacy_vendor_keys = ["idt"]
+# must match vendor_fields_key in constants.dart in the web interface
+vendor_key = "vendor_fields"
+legacy_vendor_keys = ["vendor", "idt"]
 is_scaffold_key = "is_scaffold"
 modification_5p_key = "5prime_modification"
 modification_3p_key = "3prime_modification"
