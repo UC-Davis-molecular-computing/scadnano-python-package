@@ -5,6 +5,39 @@ This file is generated automatically from the project's
 by [changelog-from-release](https://github.com/rhysd/changelog-from-release).
 Do not edit it manually; edit the release notes instead.
 
+<a id="v0.22.1"></a>
+## [v0.22.1](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v0.22.1) - 2026-12-30
+
+Just one bug fix, but many commits are referenced below because of a git mistake I made earlier.
+
+## Commits
+
+- 8755ba1: Merge pull request [#356](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/356) from UC-Davis-molecular-computing/dev (David Doty)
+- b65fa26: bump version to 0.22.1 (David Doty)
+- 3ce437b: Merge pull request [#355](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/355) from UC-Davis-molecular-computing/354-fix-problem-where-vendor-fields-are-lost-between-web-interface-and-python-package-because-they-use-different-json-keys (David Doty)
+- 00e801f: fixes [#354](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/354); fix problem where vendor fields are lost between web interface and Python package because they use different JSON keys (David Doty)
+- 63cdf64: document that release PRs need a merge commit, not a squash (David Doty)
+- 6ae85f6: merge main into dev after release v0.22.0 (David Doty)
+- 6a9f05a: update CHANGELOG.md for release v0.22.0 (dave-doty)
+- 94f520e: bump version to 0.22.0 (David Doty)
+- 9811d0f: fixes [#351](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/351): export circular strands to oxDNA and oxView as circular ([#352](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/352)) (David Doty)
+- f2f9ddd: Update scadnano.py (David Doty)
+- a5ac943: fixes [#348](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/348): raise exception if plate names too long ([#350](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/350)) (David Doty)
+- 67d8bb2: fixes [#344](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/344); fixes [#326](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/326); consolidate packaging into pyproject.toml and make it the single source of truth for the version ([#347](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/347)) (David Doty)
+- 600771f: fixes [#326](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/326); build with `python -m build` instead of deprecated `python setup.py sdist bdist_wheel` ([#346](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/346)) (David Doty)
+- 3593919: CI: Bump actions/setup-python in the actions group across 1 directory ([#328](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/328)) (dependabot[bot])
+- e4a68f4: build docs on Read the Docs without conda (David Doty)
+- b8b85fe: Merge pull request [#343](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/343) from UC-Davis-molecular-computing/remove-issue-annotation-job (David Doty)
+- a66ab14: remove the release workflow's issue-annotation job (David Doty)
+- dfafdaa: Merge pull request [#342](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/342) from UC-Davis-molecular-computing/fix-contributing-typo (David Doty)
+- cf3cd08: fix a garbled sentence in CONTRIBUTING about commit descriptions (David Doty)
+- 792d137: Merge pull request [#341](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/341) from UC-Davis-molecular-computing/no-redundant-issue-closing (David Doty)
+- 32fa6fa: stop closing issues from the release workflow; GitHub already does it (David Doty)
+
+
+[Changes][v0.22.1]
+
+
 <a id="v0.22.0"></a>
 ## [v0.22.0](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v0.22.0) - 2026-12-29
 
@@ -1817,6 +1850,7 @@ See https://github.com/UC-Davis-molecular-computing/scadnano/blob/master/README.
 [Changes][v0.5.0]
 
 
+[v0.22.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.0...v0.22.1
 [v0.22.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.21.1...v0.22.0
 [v0.21.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.21.0...v0.21.1
 [v0.21.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.20.1...v0.21.0
