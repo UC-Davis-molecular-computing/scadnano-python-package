@@ -1953,36 +1953,23 @@ class Helix(_JSONSerializable):
         addresses: list[tuple[int, int, bool]] = []
         for domain in self.domains:
             strand = domain.strand()
-            domains_on_strand = strand.bound_domains()
-            num_domains = len(domains_on_strand)
-            domain_idx = domains_on_strand.index(domain)
-            domain_idx_in_substrands = strand.domains.index(domain)
+            substrands = strand.domains
+            idx = substrands.index(domain)
 
-            # if not first domain, then there is a crossover to the previous domain
-            if domain_idx > 0:
-                # ... unless there's a loopout between them
-                previous_substrand = strand.domains[domain_idx_in_substrands - 1]
-                if isinstance(previous_substrand, Domain):
-                    offset = domain.offset_5p()
-                    other_domain = domains_on_strand[domain_idx - 1]
-                    assert previous_substrand == other_domain
-                    other_helix_idx = other_domain.helix
-                    other_helix = helices[other_helix_idx]
-                    if allow_crossover_to(other_helix):
-                        addresses.append((other_helix_idx, offset, domain.forward))
+            # The previous and next substrands, if any. In a circular strand, there is a crossover from the
+            # last domain to the first.
+            previous_substrand = substrands[idx - 1] if idx > 0 or strand.circular else None
+            next_substrand = (
+                substrands[(idx + 1) % len(substrands)] if idx < len(substrands) - 1 or strand.circular else None
+            )
 
-            # if not last domain, then there is a crossover to the next domain
-            if domain_idx < num_domains - 1:
-                # ... unless there's a loopout between them
-                next_substrand = strand.domains[domain_idx_in_substrands + 1]
-                if isinstance(next_substrand, Domain):
-                    offset = domain.offset_3p()
-                    other_domain = domains_on_strand[domain_idx + 1]
-                    assert next_substrand == other_domain
-                    other_helix_idx = other_domain.helix
-                    other_helix = helices[other_helix_idx]
-                    if allow_crossover_to(other_helix):
-                        addresses.append((other_helix_idx, offset, domain.forward))
+            # there is a crossover to an adjacent domain, but not to an adjacent loopout or extension
+            for other_domain, offset in [
+                (previous_substrand, domain.offset_5p()),
+                (next_substrand, domain.offset_3p()),
+            ]:
+                if isinstance(other_domain, Domain) and allow_crossover_to(helices[other_domain.helix]):
+                    addresses.append((other_domain.helix, offset, domain.forward))
 
         return addresses
 
