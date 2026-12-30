@@ -1891,6 +1891,10 @@ class Helix(_JSONSerializable):
         """
         Computes the backbone angle at *offset* for the strand in the direction given by *forward*.
 
+        :data:`Helix.roll` is the backbone angle of the forward strand at :data:`Helix.min_offset`.
+        Each base from there up to (but not including) *offset* rotates the backbone further,
+        accounting for insertions and deletions in the :any:`Domain`'s on this :any:`Helix`.
+
         :param offset:
             offset on this helix
         :param forward:
@@ -1901,11 +1905,25 @@ class Helix(_JSONSerializable):
             backbone angle at *offset* for the strand in the direction given by *forward*.
         """
         degrees_per_base = 360 / geometry.bases_per_turn
-        angle = self.roll + offset * degrees_per_base
+        angle = self.roll + self._num_bases_before_offset(offset) * degrees_per_base
         if not forward:
             angle += geometry.minor_groove_angle
         angle %= 360
         return angle
+
+    def _num_bases_before_offset(self, offset: int) -> int:
+        # Number of bases from min_offset (inclusive) to offset (exclusive), including insertions and deletions.
+        # Sets are used so that an insertion/deletion shared by the forward and reverse domains counts once.
+        deletions = {
+            deletion for domain in self.domains for deletion in domain.deletions if self.min_offset <= deletion < offset
+        }
+        insertions = {
+            (ins_offset, length)
+            for domain in self.domains
+            for ins_offset, length in domain.insertions
+            if self.min_offset <= ins_offset < offset
+        }
+        return offset - self.min_offset - len(deletions) + sum(length for _, length in insertions)
 
     def crossover_addresses(
         self, helices: dict[int, Helix], allow_intrahelix: bool = True, allow_intergroup: bool = True
@@ -1935,36 +1953,23 @@ class Helix(_JSONSerializable):
         addresses: list[tuple[int, int, bool]] = []
         for domain in self.domains:
             strand = domain.strand()
-            domains_on_strand = strand.bound_domains()
-            num_domains = len(domains_on_strand)
-            domain_idx = domains_on_strand.index(domain)
-            domain_idx_in_substrands = strand.domains.index(domain)
+            substrands = strand.domains
+            idx = substrands.index(domain)
 
-            # if not first domain, then there is a crossover to the previous domain
-            if domain_idx > 0:
-                # ... unless there's a loopout between them
-                previous_substrand = strand.domains[domain_idx_in_substrands - 1]
-                if isinstance(previous_substrand, Domain):
-                    offset = domain.offset_5p()
-                    other_domain = domains_on_strand[domain_idx - 1]
-                    assert previous_substrand == other_domain
-                    other_helix_idx = other_domain.helix
-                    other_helix = helices[other_helix_idx]
-                    if allow_crossover_to(other_helix):
-                        addresses.append((other_helix_idx, offset, domain.forward))
+            # The previous and next substrands, if any. In a circular strand, there is a crossover from the
+            # last domain to the first.
+            previous_substrand = substrands[idx - 1] if idx > 0 or strand.circular else None
+            next_substrand = (
+                substrands[(idx + 1) % len(substrands)] if idx < len(substrands) - 1 or strand.circular else None
+            )
 
-            # if not last domain, then there is a crossover to the next domain
-            if domain_idx < num_domains - 1:
-                # ... unless there's a loopout between them
-                next_substrand = strand.domains[domain_idx_in_substrands + 1]
-                if isinstance(next_substrand, Domain):
-                    offset = domain.offset_3p()
-                    other_domain = domains_on_strand[domain_idx + 1]
-                    assert next_substrand == other_domain
-                    other_helix_idx = other_domain.helix
-                    other_helix = helices[other_helix_idx]
-                    if allow_crossover_to(other_helix):
-                        addresses.append((other_helix_idx, offset, domain.forward))
+            # there is a crossover to an adjacent domain, but not to an adjacent loopout or extension
+            for other_domain, offset in [
+                (previous_substrand, domain.offset_5p()),
+                (next_substrand, domain.offset_3p()),
+            ]:
+                if isinstance(other_domain, Domain) and allow_crossover_to(helices[other_domain.helix]):
+                    addresses.append((other_domain.helix, offset, domain.forward))
 
         return addresses
 
@@ -2413,6 +2418,69 @@ class Domain(_JSONSerializable):
     def dna_length(self) -> int:
         """Number of bases in this Domain."""
         return self.end - self.start - len(self.deletions) + self._num_insertions()
+
+    def _num_bases_at_offsets(self) -> list[int]:
+        # number of bases at each offset of this Domain, from left to right
+        num_bases = [1] * (self.end - self.start)
+        for offset in self.deletions:
+            num_bases[offset - self.start] -= 1
+        for offset, length in self.insertions:
+            num_bases[offset - self.start] += length
+        return num_bases
+
+    def _replace_insertions_deletions(self, deletions: list[int], insertions: list[tuple[int, int]]) -> None:
+        # Sets self.deletions and self.insertions, so that every other base of the Strand keeps its DNA and its
+        # internal modification. At an offset where the number of bases changes, the leftmost bases (on the
+        # helix, for both forward and reverse domains) are kept. Bases after those are removed, or added as
+        # wildcards.
+        strand = self.strand()
+        seq = self.dna_sequence
+        if seq is None and len(strand.modifications_int) == 0:
+            # nothing to keep, so skip the work below, which takes time proportional to the length of this Domain
+            self.deletions = deletions
+            self.insertions = insertions
+            return
+
+        old_length = self.dna_length()
+        offsets_outside = [
+            offset for offset in self.deletions + self.insertion_offsets() if not self.contains_offset(offset)
+        ]
+        if len(offsets_outside) > 0 or (seq is not None and len(seq) != old_length):
+            # This Domain was already inconsistent, e.g., self.insertions was set directly after assigning DNA, or
+            # Design.set_end moved the end past a deletion. So it is not known which base is at which offset.
+            self.deletions = deletions
+            self.insertions = insertions
+            return
+
+        old_num_bases = self._num_bases_at_offsets()
+        # index of this Domain's first base in the Strand's DNA sequence
+        start_idx = self.get_seq_start_idx()
+
+        self.deletions = deletions
+        self.insertions = insertions
+
+        # for each new base, index in this Domain of the same base before the change, or None if there is none
+        old_idxs: list[int | None] = []
+        old_idx = 0
+        for num_old, num_new in zip(old_num_bases, self._num_bases_at_offsets()):
+            old_idxs.extend(old_idx + i if i < num_old else None for i in range(num_new))
+            old_idx += num_old
+        if not self.forward:
+            old_idxs = [None if idx is None else old_length - 1 - idx for idx in reversed(old_idxs)]
+
+        if seq is not None:
+            self.dna_sequence = "".join(DNA_base_wildcard if idx is None else seq[idx] for idx in old_idxs)
+
+        length_increase = self.dna_length() - old_length
+        new_mods: dict[int, ModificationInternal] = {}
+        for idx, mod in strand.modifications_int.items():
+            if idx < start_idx:
+                new_mods[idx] = mod
+            elif idx >= start_idx + old_length:
+                new_mods[idx + length_increase] = mod
+            elif idx - start_idx in old_idxs:  # otherwise the modified base was removed
+                new_mods[start_idx + old_idxs.index(idx - start_idx)] = mod
+        strand.modifications_int = new_mods
 
     def dna_length_in(self, left: int, right: int) -> int:
         """Number of bases in this Domain between offsets `left` and `right` (INCLUSIVE)."""
@@ -7705,23 +7773,63 @@ class Design(_JSONSerializable):
     #  domains on the same helix)
 
     def add_deletion(self, helix: int, offset: int) -> None:
-        """Adds a deletion to every :class:`scadnano.Strand` at the given helix and base offset."""
-        domains = self.domains_at(helix, offset)
+        """Adds a deletion to every :class:`scadnano.Strand` at the given helix and base offset.
+
+        If a :any:`Strand` has a DNA sequence, the base at `offset` is removed from it (the rightmost one, if
+        there is also an insertion at `offset`). All other bases keep their DNA and internal modifications."""
+        for domain in self._domains_at_nonempty(helix, offset):
+            if offset not in domain.deletions:
+                domain._replace_insertions_deletions(domain.deletions + [offset], domain.insertions)
+
+    def remove_deletion(self, helix: int, offset: int) -> None:
+        """Removes the deletion from every :class:`scadnano.Strand` at the given helix and base offset.
+
+        If a :any:`Strand` has a DNA sequence, the new base at `offset` is :py:const:`DNA_base_wildcard`.
+        All other bases keep their DNA and internal modifications.
+
+        :raises IllegalDesignError:
+            if there is no deletion at `offset` on `helix`"""
+        domains = [domain for domain in self._domains_at_nonempty(helix, offset) if offset in domain.deletions]
         if len(domains) == 0:
-            raise IllegalDesignError(f"no domains are at helix {helix} offset {offset}")
+            raise IllegalDesignError(f"no deletions are at helix {helix} offset {offset}")
         for domain in domains:
-            if domain.contains_offset(offset):
-                domain.deletions.append(offset)
+            domain._replace_insertions_deletions([d for d in domain.deletions if d != offset], domain.insertions)
 
     def add_insertion(self, helix: int, offset: int, length: int) -> None:
         """Adds an insertion with the given length to every :class:`scadnano.Strand`
-        at the given helix and base offset, with the given length."""
+        at the given helix and base offset, with the given length.
+
+        If a :any:`Strand` has a DNA sequence, the new bases are :py:const:`DNA_base_wildcard`, and are to the
+        right of the existing base at `offset` (so for a reverse :any:`Domain`, they are before it in 5' to 3'
+        order). All other bases keep their DNA and internal modifications."""
+        for domain in self._domains_at_nonempty(helix, offset):
+            domain._replace_insertions_deletions(domain.deletions, domain.insertions + [(offset, length)])
+
+    def remove_insertion(self, helix: int, offset: int) -> None:
+        """Removes the insertion from every :class:`scadnano.Strand` at the given helix and base offset.
+
+        If a :any:`Strand` has a DNA sequence, the leftmost base at `offset` is kept (for a reverse
+        :any:`Domain`, this is the last of them in 5' to 3' order), and the others are removed. If there is also
+        a deletion at `offset`, no base is kept.
+        All other bases keep their DNA and internal modifications.
+
+        :raises IllegalDesignError:
+            if there is no insertion at `offset` on `helix`"""
+        domains = [
+            domain for domain in self._domains_at_nonempty(helix, offset) if offset in domain.insertion_offsets()
+        ]
+        if len(domains) == 0:
+            raise IllegalDesignError(f"no insertions are at helix {helix} offset {offset}")
+        for domain in domains:
+            domain._replace_insertions_deletions(
+                domain.deletions, [ins for ins in domain.insertions if ins[0] != offset]
+            )
+
+    def _domains_at_nonempty(self, helix: int, offset: int) -> list[Domain]:
         domains = self.domains_at(helix, offset)
         if len(domains) == 0:
             raise IllegalDesignError(f"no domains are at helix {helix} offset {offset}")
-        for domain in domains:
-            if domain.contains_offset(offset):
-                domain.insertions.append((offset, length))
+        return domains
 
     def set_start(self, domain: Domain, start: int) -> None:
         """Sets ``Domain.start`` to `start`."""
@@ -9542,7 +9650,8 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
         """
         for helix in self.helices.values():
             helix_group = self.groups[helix.group]
-            helix.relax_roll(self.helices, helix_group.grid, self.geometry)
+            geometry = self.geometry if helix_group.geometry is None else helix_group.geometry
+            helix.relax_roll(self.helices, helix_group.grid, geometry)
 
     # Copied from cadnano2
     # honeycomb - https://github.com/douglaslab/cadnano2/blob/239ecc851407b64b44a8a4bdecdd5eb4848868f5/cadnano2/model/parts/honeycombpart.py#L44C1-L50C14
@@ -10247,7 +10356,7 @@ def _oxdna_get_helix_vectors(design: Design, helix: Helix) -> tuple[_OxdnaVector
     :return: return tuple (origin, forward, normal)
         origin  -- the starting point of the center of a helix, assumed to be at offset 0
         forward -- the direction in which the helix propagates
-        normal  -- a direction perpendicular to forward which represents the angle to the backbone at offset 0
+        normal  -- a direction perpendicular to forward which represents the angle to the backbone at min_offset
             for the forward Domain on the Helix.
     """
     group = design.groups[helix.group]
@@ -10383,8 +10492,9 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
     # propagate the modifier so it stays consistent accross domains
     for idx, helix in design.helices.items():
         if helix.max_offset is not None:
-            for offset in range(helix.min_offset + 1, helix.max_offset):
-                mod_map[idx][offset] += mod_map[idx][offset - 1]
+            # mod_map[idx] is indexed by offset relative to helix.min_offset
+            for i in range(1, helix.max_offset - helix.min_offset):
+                mod_map[idx][i] += mod_map[idx][i - 1]
         else:
             raise AssertionError("helix.max_offset should be non-None")
 
@@ -10428,6 +10538,8 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                 for offset in range(domain.start, domain.end):
                     if offset not in deletions:
                         mod = mod_map[domain.helix][offset - helix.min_offset]
+                        # helix roll is defined at min_offset, so count rotation from there
+                        num_rotations = offset - helix.min_offset + mod
 
                         # we have to check insertions first because they affect the index
                         if offset in insertions:
@@ -10437,7 +10549,7 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                                     origin_
                                     + forward * (offset + mod - num + j) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
                                 )
-                                norm = normal.rotate(step_rot * (offset + mod - num + j), forward)
+                                norm = normal.rotate(step_rot * (num_rotations - num + j), forward)
                                 # note oxDNA n vector points 3' to 5' opposite of scadnano forward vector
                                 forw = -forward if domain.forward else forward
                                 nuc = _OxdnaNucleotide(cen, norm, forw, seq[index])
@@ -10445,7 +10557,7 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                                 index += 1
 
                         cen = origin_ + forward * (offset + mod) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
-                        norm = normal.rotate(step_rot * (offset + mod), forward)
+                        norm = normal.rotate(step_rot * num_rotations, forward)
                         # note oxDNA n vector points 3' to 5' opposite of scadnano forward vector
                         forw = -forward if domain.forward else forward
                         nuc = _OxdnaNucleotide(cen, norm, forw, seq[index])
@@ -10525,6 +10637,7 @@ def _compute_extension_nucleotides(
     step_rot = -360 / geometry.bases_per_turn
 
     adj_dom = strand.domains[1] if is_5p else strand.domains[-2]
+    assert isinstance(adj_dom, Domain)
     adj_helix = design.helices[adj_dom.helix]
     offset = adj_dom.offset_5p() if is_5p else adj_dom.offset_3p()  # offset of attached end of domain
 
@@ -10540,8 +10653,16 @@ def _compute_extension_nucleotides(
 
     # rotate normal by angle about the forward vector to get vector pointing at backbone at attached_offset
     mod = mod_map[adj_dom.helix][offset - adj_helix.min_offset]
+    if is_5p == adj_dom.forward:
+        # The extension is attached to the left end of adj_dom. mod includes an insertion or deletion at offset, but
+        # the leftmost base comes before it.
+        if offset in adj_dom.deletions:
+            mod += 1
+        else:
+            mod -= sum(length for ins_offset, length in adj_dom.insertions if ins_offset == offset)
     cen = origin_ + forward * (offset + mod) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
-    norm = normal.rotate(step_rot * (offset + mod), forward)
+    # helix roll is defined at min_offset, so count rotation from there
+    norm = normal.rotate(step_rot * (offset - adj_helix.min_offset + mod), forward)
     # note oxDNA n vector points 3' to 5' opposite of scadnano forward vector
     forw = -forward if adj_dom.forward else forward
     ext = strand.domains[0] if is_5p else strand.domains[-1]

@@ -14,7 +14,7 @@ name = "scadnano"
 # THE single source of truth for the version. Bump this line and nothing else.
 # scadnano.__version__ is read back from the installed distribution metadata at
 # run time, and release.yml reads this file to decide the release tag.
-version = "0.22.1"
+version = "1.0.0"
 
 description = "Python scripting library for generating designs readable by scadnano."
 readme = { file = "README.md", content-type = "text/markdown; variant=GFM" }

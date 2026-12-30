@@ -7,6 +7,7 @@ import tomllib
 import unittest
 import re
 import io
+import itertools
 import contextlib
 import json
 import math
@@ -15,6 +16,7 @@ from typing import Iterable, Union, Dict, Any
 import openpyxl  # type: ignore
 
 import scadnano as sc
+import scadnano.scadnano as sc_internal
 import scadnano.origami_rectangle as rect
 import scadnano.modifications as mod
 
@@ -8318,6 +8320,38 @@ class TestOxdnaExport(unittest.TestCase):
             self.RISE_PER_BASE_PAIR * self.NM_TO_OX_UNITS
         ) ** 2
 
+    def test_extension_next_to_insertion_or_deletion(self) -> None:
+        """The extension should point away from the helix at the base next to it."""
+        for forward, is_5p in itertools.product([True, False], repeat=2):
+            for insertion_length, deletion in [(0, False), (2, False), (0, True)]:
+                with self.subTest(
+                    forward=forward, is_5p=is_5p, insertion_length=insertion_length, deletion=deletion
+                ):
+                    design = sc.Design(helices=[sc.Helix(min_offset=2, max_offset=20)], grid=sc.square)
+                    # domain has offsets 4 to 11; extension is attached at offset 4 or 11
+                    offset = 4 if forward == is_5p else 11
+                    builder = design.draw_strand(0, 4 if forward else 12)
+                    if is_5p:
+                        builder.extension_5p(1)
+                    builder.move(8 if forward else -8)
+                    if insertion_length > 0:
+                        builder.with_insertions((offset, insertion_length))
+                    if deletion:
+                        builder.with_deletions(offset)
+                    if not is_5p:
+                        builder.extension_3p(1)
+
+                    nucleotides = sc_internal._convert_design_to_oxdna_system(design).strands[0].nucleotides
+                    self.assertEqual(9 + insertion_length - (1 if deletion else 0), len(nucleotides))
+                    if is_5p:
+                        extension, attached = nucleotides[0], nucleotides[1]
+                    else:
+                        extension, attached = nucleotides[-1], nucleotides[-2]
+                    expected_center = attached.center + attached.normal
+                    self.assertAlmostEqual(expected_center.x, extension.center.x)
+                    self.assertAlmostEqual(expected_center.y, extension.center.y)
+                    self.assertAlmostEqual(expected_center.z, extension.center.z)
+
     def test_circular_strand(self) -> None:
         """Linear strands before and after the circular one check that IDs are offset correctly."""
         design = sc.Design(helices=[sc.Helix(max_offset=40) for _ in range(2)], grid=sc.square)
@@ -8336,6 +8370,37 @@ class TestOxdnaExport(unittest.TestCase):
             + [f"3 T {i + 1 if i < 25 else -1} {i - 1 if i > 21 else -1}" for i in range(21, 26)]
         )
         self.assertEqual(expected, lines[1:])
+
+    def test_nonzero_min_offset(self) -> None:
+        """Shifting a design along its helices, including min_offset, should only translate the nucleotides."""
+
+        def shifted_system(shift: int):
+            helices = [sc.Helix(min_offset=shift, max_offset=shift + 20, roll=30) for _ in range(2)]
+            design = sc.Design(helices=helices, grid=sc.square)
+            design.draw_strand(0, shift).extension_5p(3).move(16).cross(1).move(-16).extension_3p(3)
+            design.draw_strand(0, shift + 16).move(-16)
+            design.add_deletion(0, shift + 4)
+            design.add_insertion(0, shift + 6, 3)
+            design.add_insertion(1, shift + 15, 2)
+            return _convert_design_to_oxdna_system(design)
+
+        expected_system = shifted_system(0)
+        for shift in (2, -3, 25):
+            with self.subTest(shift=shift):
+                actual_system = shifted_system(shift)
+                translation = sc.scadnano._OxdnaVector(0, 0, shift * self.RISE_PER_BASE_PAIR * self.NM_TO_OX_UNITS)
+                self.assertEqual(len(expected_system.strands), len(actual_system.strands))
+                for expected_strand, actual_strand in zip(expected_system.strands, actual_system.strands):
+                    self.assertEqual(len(expected_strand.nucleotides), len(actual_strand.nucleotides))
+                    for expected, actual in zip(expected_strand.nucleotides, actual_strand.nucleotides):
+                        for expected_vec, actual_vec in [
+                            (expected.center + translation, actual.center),
+                            (expected.normal, actual.normal),
+                            (expected.forward, actual.forward),
+                        ]:
+                            self.assertAlmostEqual(expected_vec.x, actual_vec.x)
+                            self.assertAlmostEqual(expected_vec.y, actual_vec.y)
+                            self.assertAlmostEqual(expected_vec.z, actual_vec.z)
 
     def test_basic_design(self) -> None:
         """ 2 double strands of length 7 connected across helices.
@@ -9451,6 +9516,123 @@ class TestBasePairs(unittest.TestCase):
         self.assertIn(5, base_pairs[0])
 
 
+class TestInsertionDeletionPreservesDNA(unittest.TestCase):
+    """Adding or removing an insertion or deletion should only change bases at its offset."""
+
+    @staticmethod
+    def design_with(seq: str, seq_reverse: str | None = None, **kwargs: Any) -> sc.Design:
+        # one or two strands from 0 to 8 on helix 0
+        design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+        deletions = kwargs.get("deletions", [])
+        insertions = kwargs.get("insertions", [])
+        for sequence, start, delta in [(seq, 0, 8), (seq_reverse, 8, -8)]:
+            if sequence is not None:
+                (
+                    design.draw_strand(0, start)
+                    .move(delta)
+                    .with_deletions(deletions)
+                    .with_insertions(insertions)
+                    .with_sequence(sequence)
+                )
+        return design
+
+    def check(self, design: sc.Design, *seqs: str) -> None:
+        self.assertEqual(list(seqs), [strand.dna_sequence for strand in design.strands])
+        # design can be written and read back
+        design2 = sc.Design.from_scadnano_json_str(design.to_json())
+        self.assertEqual(list(seqs), [strand.dna_sequence for strand in design2.strands])
+
+    def test_add_deletion(self) -> None:
+        design = self.design_with("ACGTTGCA", "TGCAACGT")
+        design.add_deletion(helix=0, offset=3)
+        self.check(design, "ACGTGCA", "TGCACGT")
+        design.add_deletion(helix=0, offset=3)  # already there, so no change
+        self.assertEqual([3], design.strands[0].bound_domains()[0].deletions)
+        self.check(design, "ACGTGCA", "TGCACGT")
+
+    def test_remove_deletion(self) -> None:
+        design = self.design_with("ACGTGCA", "TGCACGT", deletions=[3])
+        design.remove_deletion(helix=0, offset=3)
+        self.assertEqual([], design.strands[0].bound_domains()[0].deletions)
+        self.check(design, "ACG?TGCA", "TGCA?CGT")
+
+    def test_add_insertion(self) -> None:
+        design = self.design_with("ACGTTGCA", "TGCAACGT")
+        design.add_insertion(helix=0, offset=3, length=2)
+        self.check(design, "ACGT??TGCA", "TGCA??ACGT")
+
+    def test_remove_insertion(self) -> None:
+        design = self.design_with("ACGTCCTGCA", "TGCAGGACGT", insertions=[(3, 2)])
+        design.remove_insertion(helix=0, offset=3)
+        self.assertEqual([], design.strands[0].bound_domains()[0].insertions)
+        self.check(design, "ACGTTGCA", "TGCAACGT")
+
+    def test_remove_nonexistent_raises(self) -> None:
+        design = self.design_with("ACGTTGCA")
+        with self.assertRaises(sc.IllegalDesignError):
+            design.remove_deletion(helix=0, offset=3)
+        with self.assertRaises(sc.IllegalDesignError):
+            design.remove_insertion(helix=0, offset=3)
+        with self.assertRaises(sc.IllegalDesignError):
+            design.remove_deletion(helix=0, offset=12)
+
+    def test_no_dna(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).move(8)
+        design.add_deletion(helix=0, offset=3)
+        self.assertIsNone(design.strands[0].dna_sequence)
+
+    def test_deletion_and_insertion_at_same_offset(self) -> None:
+        design = self.design_with("ACGTTGCA", "TGCAACGT")
+        design.add_insertion(helix=0, offset=3, length=2)
+        design.add_deletion(helix=0, offset=3)
+        self.check(design, "ACGT?TGCA", "TGCA?ACGT")
+        design.remove_insertion(helix=0, offset=3)
+        self.check(design, "ACGTGCA", "TGCACGT")
+
+    def test_deletion_or_insertion_already_outside_of_domain(self) -> None:
+        for set_new_end in [lambda d, dom: d.set_end(dom, 6), lambda d, dom: d.set_start(dom, 4)]:
+            for outside in [{"deletions": [3, 6]}, {"insertions": [(3, 1), (6, 1)]}]:
+                design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+                builder = design.draw_strand(0, 0).move(10)
+                builder.with_deletions(outside.get("deletions", []))
+                builder.with_insertions(outside.get("insertions", []))
+                domain = design.strands[0].bound_domains()[0]
+                set_new_end(design, domain)
+                design.add_deletion(helix=0, offset=5)
+                design.add_insertion(helix=0, offset=4, length=2)
+                self.assertIn(5, domain.deletions)
+                self.assertIn((4, 2), domain.insertions)
+
+    def test_dna_already_has_wrong_length(self) -> None:
+        # setting insertions directly does not change the DNA sequence
+        design = self.design_with("ACGTTGCA")
+        design.strands[0].bound_domains()[0].insertions = [(3, 2)]
+        design.add_deletion(helix=0, offset=5)
+        self.assertEqual("ACGTTGCA", design.strands[0].dna_sequence)
+        design.strands[0].set_dna_sequence("ACGTACGTA")
+        self.check(design, "ACGTACGTA")
+
+    def test_internal_modifications_stay_on_their_bases(self) -> None:
+        mods = [sc.ModificationInternal(display_text=text, vendor_code=f"/i{text}/") for text in "ABCD"]
+
+        def new_design() -> sc.Design:
+            design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+            design.draw_strand(0, 0).move(8).cross(1).move(-8).with_sequence("ACGTTGCAACGTTGCA")
+            for idx, mod in zip([1, 3, 5, 10], mods):
+                design.strands[0].set_modification_internal(idx, mod)
+            return design
+
+        design = new_design()
+        design.add_deletion(helix=0, offset=3)
+        self.assertEqual({1: mods[0], 4: mods[2], 9: mods[3]}, design.strands[0].modifications_int)
+        self.check(design, "ACGTGCAACGTTGCA")
+
+        design = new_design()
+        design.add_insertion(helix=0, offset=3, length=2)
+        self.assertEqual({1: mods[0], 3: mods[1], 7: mods[2], 12: mods[3]}, design.strands[0].modifications_int)
+
+
 class TestHelixRollRelax(unittest.TestCase):
     def setUp(self) -> None:
         """
@@ -9742,6 +9924,110 @@ class TestHelixRollRelax(unittest.TestCase):
 
         self.assertAlmostEqual(exp_h0_roll, design2h.helices[0].roll)
         self.assertAlmostEqual(exp_h1_roll, design2h.helices[1].roll)
+
+    def test_backbone_angle_at_offset_starts_at_min_offset(self) -> None:
+        helix = sc.Helix(min_offset=2, max_offset=20, roll=30)
+        geometry = sc.Geometry()
+        self.assertAlmostEqual(30, helix.backbone_angle_at_offset(2, True, geometry))
+        self.assertAlmostEqual(180, helix.backbone_angle_at_offset(2, False, geometry))
+        self.assertAlmostEqual(30 + 7 * 360 / 10.5, helix.backbone_angle_at_offset(9, True, geometry))
+
+    def test_backbone_angle_at_offset_insertions_deletions(self) -> None:
+        """
+        Insertions and deletions count only at offsets strictly before the given offset, and those
+        shared by the forward and reverse domains count only once.
+        """
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).move(20)
+        design.draw_strand(0, 20).move(-20)
+        design.add_deletion(0, 4)
+        design.add_insertion(0, 6, 3)
+        helix = design.helices[0]
+        for domain in helix.domains:
+            self.assertEqual([4], domain.deletions)
+            self.assertEqual([(6, 3)], domain.insertions)
+
+        for offset, num_bases in [(4, 4), (5, 4), (6, 5), (7, 9), (9, 11)]:
+            with self.subTest(offset=offset):
+                expected = num_bases * 360 / 10.5 % 360
+                actual = helix.backbone_angle_at_offset(offset, True, design.geometry)
+                self.assertAlmostEqual(expected, actual)
+
+    def test_relax_insertions_deletions_min_offset(self) -> None:
+        """
+        min_offset is 2 on both helices; helix 0 has a deletion (X) at 4 and 3 insertions (I) at 6
+          0123456789
+        0   [-X-I--+
+                   |
+        1   <------+
+        """
+        helices = [sc.Helix(min_offset=2, max_offset=20) for _ in range(2)]
+        design = sc.Design(helices=helices, grid=sc.square)
+        design.draw_strand(0, 2).move(8).cross(1).move(-8)
+        design.add_deletion(0, 4)
+        design.add_insertion(0, 6, 3)
+
+        design.relax_helix_rolls()
+
+        # from offset 2 up to offset 9 there are 7 - 1 + 3 = 9 bases on helix 0, and 7 on helix 1
+        self.assertAlmostEqual((180 - 9 * 360 / 10.5) % 360, design.helices[0].roll)
+        self.assertAlmostEqual((0 - 150 - 7 * 360 / 10.5) % 360, design.helices[1].roll)
+
+        # backbones point at each other: helix 1 is below helix 0
+        angle0 = design.helices[0].backbone_angle_at_offset(9, True, design.geometry)
+        angle1 = design.helices[1].backbone_angle_at_offset(9, False, design.geometry)
+        self.assertAlmostEqual(0, sc.angle_distance(angle0, 180))
+        self.assertAlmostEqual(0, sc.angle_distance(angle1, 0))
+
+    def test_relax_uses_helix_group_geometry(self) -> None:
+        """Each group should use its own geometry if it has one, and the design's geometry otherwise."""
+        helices = [sc.Helix(max_offset=20, grid_position=(0, i % 2), group=f"g{i // 2}") for i in range(4)]
+        group_geometry = sc.Geometry(bases_per_turn=12, minor_groove_angle=120)
+        groups = {
+            "g0": sc.HelixGroup(grid=sc.square, geometry=group_geometry),
+            "g1": sc.HelixGroup(grid=sc.square),
+        }
+        design = sc.Design(helices=helices, groups=groups, geometry=sc.Geometry(bases_per_turn=10))
+        design.draw_strand(0, 0).move(8).cross(1).move(-8)
+        design.draw_strand(2, 0).move(8).cross(3).move(-8)
+
+        design.relax_helix_rolls()
+
+        # crossovers are at offset 7
+        self.assertAlmostEqual((180 - 7 * 360 / 12) % 360, design.helices[0].roll)
+        self.assertAlmostEqual((0 - 120 - 7 * 360 / 12) % 360, design.helices[1].roll)
+        self.assertAlmostEqual((180 - 7 * 360 / 10) % 360, design.helices[2].roll)
+        self.assertAlmostEqual((0 - 150 - 7 * 360 / 10) % 360, design.helices[3].roll)
+
+    def test_circular_strand_crossover_from_last_to_first_domain(self) -> None:
+        """See https://github.com/UC-Davis-molecular-computing/scadnano/issues/1200"""
+
+        def new_design() -> sc.Design:
+            return sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+
+        circular = new_design()
+        circular.draw_strand(0, 0).move(16).cross(1).move(-16).as_circular()
+        helices = circular.helices
+        self.assertCountEqual([(1, 0, True), (1, 15, True)], helices[0].crossover_addresses(helices))
+        self.assertCountEqual([(0, 0, False), (0, 15, False)], helices[1].crossover_addresses(helices))
+
+        # relaxed rolls should be the same as if the same two crossovers were on two linear strands
+        linear = new_design()
+        linear.draw_strand(0, 8).move(8).cross(1).move(-8)
+        linear.draw_strand(1, 8).move(-8).cross(0).move(8)
+        circular.relax_helix_rolls()
+        linear.relax_helix_rolls()
+        for idx in range(2):
+            self.assertAlmostEqual(linear.helices[idx].roll, circular.helices[idx].roll)
+
+    def test_circular_strand_with_loopout_and_with_one_domain(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(3)], grid=sc.square)
+        design.draw_strand(0, 0).move(16).loopout(1, 3).move(-16).as_circular()
+        design.draw_strand(2, 0).move(16).as_circular()
+        self.assertEqual([(1, 0, True)], design.helices[0].crossover_addresses(design.helices))
+        # crossover from helix to itself
+        self.assertEqual(2, len(design.helices[2].crossover_addresses(design.helices)))
+        self.assertEqual([], design.helices[2].crossover_addresses(design.helices, allow_intrahelix=False))
 
     def test_helix_crossover_addresses_3_helix_3_strand(self) -> None:
         xs0 = self.design3helix3strand.helices[0].crossover_addresses(self.design3helix3strand.helices)
