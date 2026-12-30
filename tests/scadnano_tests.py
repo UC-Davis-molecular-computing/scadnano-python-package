@@ -9548,6 +9548,37 @@ class TestInsertionDeletionPreservesDNA(unittest.TestCase):
         design.add_deletion(helix=0, offset=3)
         self.assertIsNone(design.strands[0].dna_sequence)
 
+    def test_deletion_and_insertion_at_same_offset(self) -> None:
+        design = self.design_with("ACGTTGCA", "TGCAACGT")
+        design.add_insertion(helix=0, offset=3, length=2)
+        design.add_deletion(helix=0, offset=3)
+        self.check(design, "ACGT?TGCA", "TGCA?ACGT")
+        design.remove_insertion(helix=0, offset=3)
+        self.check(design, "ACGTGCA", "TGCACGT")
+
+    def test_deletion_or_insertion_already_outside_of_domain(self) -> None:
+        for set_new_end in [lambda d, dom: d.set_end(dom, 6), lambda d, dom: d.set_start(dom, 4)]:
+            for outside in [{"deletions": [3, 6]}, {"insertions": [(3, 1), (6, 1)]}]:
+                design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+                builder = design.draw_strand(0, 0).move(10)
+                builder.with_deletions(outside.get("deletions", []))
+                builder.with_insertions(outside.get("insertions", []))
+                domain = design.strands[0].bound_domains()[0]
+                set_new_end(design, domain)
+                design.add_deletion(helix=0, offset=5)
+                design.add_insertion(helix=0, offset=4, length=2)
+                self.assertIn(5, domain.deletions)
+                self.assertIn((4, 2), domain.insertions)
+
+    def test_dna_already_has_wrong_length(self) -> None:
+        # setting insertions directly does not change the DNA sequence
+        design = self.design_with("ACGTTGCA")
+        design.strands[0].bound_domains()[0].insertions = [(3, 2)]
+        design.add_deletion(helix=0, offset=5)
+        self.assertEqual("ACGTTGCA", design.strands[0].dna_sequence)
+        design.strands[0].set_dna_sequence("ACGTACGTA")
+        self.check(design, "ACGTACGTA")
+
     def test_internal_modifications_stay_on_their_bases(self) -> None:
         mods = [sc.ModificationInternal(display_text=text, vendor_code=f"/i{text}/") for text in "ABCD"]
 

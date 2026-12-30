@@ -2446,9 +2446,19 @@ class Domain(_JSONSerializable):
         # internal modification. At an offset where the number of bases changes, the leftmost bases (on the
         # helix, for both forward and reverse domains) are kept. Bases after those are removed, or added as
         # wildcards.
-        strand = self.strand()
         seq = self.dna_sequence
         old_length = self.dna_length()
+        offsets_outside = [
+            offset for offset in self.deletions + self.insertion_offsets() if not self.contains_offset(offset)
+        ]
+        if len(offsets_outside) > 0 or (seq is not None and len(seq) != old_length):
+            # This Domain was already inconsistent, e.g., self.insertions was set directly after assigning DNA, or
+            # Design.set_end moved the end past a deletion. So it is not known which base is at which offset.
+            self.deletions = deletions
+            self.insertions = insertions
+            return
+
+        strand = self.strand()
         old_num_bases = self._num_bases_at_offsets()
         # index of this Domain's first base in the Strand's DNA sequence
         start_idx = self.get_seq_start_idx()
@@ -7772,8 +7782,8 @@ class Design(_JSONSerializable):
     def add_deletion(self, helix: int, offset: int) -> None:
         """Adds a deletion to every :class:`scadnano.Strand` at the given helix and base offset.
 
-        If a :any:`Strand` has a DNA sequence, the base at `offset` is removed from it. All other bases keep
-        their DNA and internal modifications."""
+        If a :any:`Strand` has a DNA sequence, the base at `offset` is removed from it (the rightmost one, if
+        there is also an insertion at `offset`). All other bases keep their DNA and internal modifications."""
         for domain in self._domains_at_nonempty(helix, offset):
             if offset not in domain.deletions:
                 domain._replace_insertions_deletions(domain.deletions + [offset], domain.insertions)
@@ -7806,7 +7816,8 @@ class Design(_JSONSerializable):
         """Removes the insertion from every :class:`scadnano.Strand` at the given helix and base offset.
 
         If a :any:`Strand` has a DNA sequence, the leftmost base at `offset` is kept (for a reverse
-        :any:`Domain`, this is the last of them in 5' to 3' order), and the others are removed.
+        :any:`Domain`, this is the last of them in 5' to 3' order), and the others are removed. If there is also
+        a deletion at `offset`, no base is kept.
         All other bases keep their DNA and internal modifications.
 
         :raises IllegalDesignError:
