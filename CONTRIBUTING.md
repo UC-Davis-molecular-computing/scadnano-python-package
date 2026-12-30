@@ -242,7 +242,12 @@ So the steps for committing to the main branch are:
 5. Create a PR to merge changes from dev into main. `main` is the default base, so there is nothing
    to change here.
 
-6. Once the PR is reviewed and approved, do the merge.
+6. Once the PR is reviewed and approved, do the merge. Choose **"Create a merge commit"**, not
+   "Squash and merge" or "Rebase and merge". GitHub preselects whichever method you last used, so check
+   the button before clicking it. Otherwise the release notes will not list the individual commits from
+   `dev` (if squashed), and Git will not know that `main` already contains them, so the next release PR
+   will list them all again and may have false conflicts. If this happens, fix it by merging `main` back
+   into `dev` with a merge commit.
 
 7. The merge triggers the release workflow, which automatically:
     - creates the tag `v{version}` at the merge commit — **no manual tagging or retagging is needed
