@@ -5,6 +5,90 @@ This file is generated automatically from the project's
 by [changelog-from-release](https://github.com/rhysd/changelog-from-release).
 Do not edit it manually; edit the release notes instead.
 
+<a id="v1.0.0"></a>
+## [v1.0.0](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v1.0.0) - 2026-12-30
+
+Version 1.0.0 changes the results of some methods, so please read the first section if you use them. The file format is unchanged. v0.23.0 was never released, so this contains everything since v0.22.1.
+
+This is released together with [v1.0.0 of the web interface](https://github.com/UC-Davis-molecular-computing/scadnano/releases/tag/v1.0.0).
+
+## Behavior changes
+
+### `Design.add_deletion` and `Design.add_insertion`
+- If a strand has a DNA sequence, these now keep the DNA and internal modifications of all other bases. The base at a deletion is removed, and bases added by an insertion are `?`. Previously the DNA sequence was not changed, so it no longer matched the length of the strand ([#357](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/357)).
+
+### `Design.relax_helix_rolls`
+This gives different rolls for some designs:
+- It now accounts for insertions, deletions, and `min_offset`. `Helix.backbone_angle_at_offset` changes in the same way ([#358](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/358)).
+- It now uses `HelixGroup.geometry` if the helix's group has one, instead of always using the design's geometry ([#361](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/361)).
+- It now counts the crossover that closes a circular strand, as does `Helix.crossover_addresses` ([#366](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/366)).
+
+## New features
+- `Design.remove_deletion` and `Design.remove_insertion`, which also keep the DNA and internal modifications of all other bases ([#357](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/357)).
+
+## Bug fixes
+- Exporting to oxDNA or oxView no longer crashes if a helix has positive `min_offset`, and `Helix.roll` is now applied at `min_offset` instead of at offset 0. Exported backbone angles change for helices with negative `min_offset` ([#360](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/360)).
+- Exporting to oxDNA or oxView now places an extension next to the base it is attached to, also if that is the left end of a domain with an insertion or deletion there ([#367](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/367)).
+
+## Commits
+
+- ebe8b2f: Merge pull request [#364](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/364) from UC-Davis-molecular-computing/dev (David Doty)
+- 26daef5: closes [#369](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/369); make adding and removing insertions and deletions faster for strands without DNA or internal modifications (David Doty)
+- ccc2422: Merge pull request [#368](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/368) from UC-Davis-molecular-computing/367-oxdnaoxview-export-misplaces-an-extension-next-to-an-insertion-or-deletion-at-the-left-end-of-a-domain (David Doty)
+- 180796a: fixes [#367](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/367); fix oxDNA/oxView export of extensions next to an insertion or deletion at the left end of a domain (David Doty)
+- 7a22c26: Merge pull request [#366](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/366) from UC-Davis-molecular-computing/relax-helix-rolls-circular-strands (David Doty)
+- fcfb648: Merge pull request [#365](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/365) from UC-Davis-molecular-computing/357-preserve-dna-in-rest-of-design-when-adding-or-removing-deletions-and-insertions (David Doty)
+- 8a1310e: leave DNA unchanged when a domain is already inconsistent; document deletion and insertion at same offset (David Doty)
+- b9dd9b2: relax helix rolls using the crossover that closes a circular strand (David Doty)
+- cedd8ac: fixes [#357](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/357); preserve DNA in rest of design when adding or removing deletions and insertions (David Doty)
+- 54d44ed: bump version to 1.0.0 (David Doty)
+- 11d4729: Merge pull request [#363](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/363) from UC-Davis-molecular-computing/361-use-helix-group-geometry-in-relax_helix_rolls (David Doty)
+- d1ce005: Merge pull request [#362](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/362) from UC-Davis-molecular-computing/360-fix-oxdnaoxview-export-of-helices-with-nonzero-min_offset (David Doty)
+- 70d3e35: fixes [#361](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/361); use helix group geometry in relax_helix_rolls (David Doty)
+- 7457d71: fixes [#360](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/360); fix oxDNA/oxView export of helices with nonzero min_offset (David Doty)
+- 38d9a65: Merge pull request [#359](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/359) from UC-Davis-molecular-computing/358-relax_helix_rolls-ignores-insertions-deletions-and-min_offset (David Doty)
+- dedfe6b: bump version to 0.23.0 (David Doty)
+- fa13edd: fixes [#358](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/358); make relax_helix_rolls account for insertions, deletions, and min_offset (David Doty)
+- 0768c2c: update CHANGELOG.md for release v0.22.1 (dave-doty)
+
+
+
+[Changes][v1.0.0]
+
+
+<a id="v0.22.1"></a>
+## [v0.22.1](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v0.22.1) - 2026-12-30
+
+Just one bug fix, but many commits are referenced below because of a git mistake I made earlier.
+
+## Commits
+
+- 8755ba1: Merge pull request [#356](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/356) from UC-Davis-molecular-computing/dev (David Doty)
+- b65fa26: bump version to 0.22.1 (David Doty)
+- 3ce437b: Merge pull request [#355](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/355) from UC-Davis-molecular-computing/354-fix-problem-where-vendor-fields-are-lost-between-web-interface-and-python-package-because-they-use-different-json-keys (David Doty)
+- 00e801f: fixes [#354](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/354); fix problem where vendor fields are lost between web interface and Python package because they use different JSON keys (David Doty)
+- 63cdf64: document that release PRs need a merge commit, not a squash (David Doty)
+- 6ae85f6: merge main into dev after release v0.22.0 (David Doty)
+- 6a9f05a: update CHANGELOG.md for release v0.22.0 (dave-doty)
+- 94f520e: bump version to 0.22.0 (David Doty)
+- 9811d0f: fixes [#351](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/351): export circular strands to oxDNA and oxView as circular ([#352](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/352)) (David Doty)
+- f2f9ddd: Update scadnano.py (David Doty)
+- a5ac943: fixes [#348](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/348): raise exception if plate names too long ([#350](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/350)) (David Doty)
+- 67d8bb2: fixes [#344](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/344); fixes [#326](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/326); consolidate packaging into pyproject.toml and make it the single source of truth for the version ([#347](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/347)) (David Doty)
+- 600771f: fixes [#326](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/326); build with `python -m build` instead of deprecated `python setup.py sdist bdist_wheel` ([#346](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/346)) (David Doty)
+- 3593919: CI: Bump actions/setup-python in the actions group across 1 directory ([#328](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/328)) (dependabot[bot])
+- e4a68f4: build docs on Read the Docs without conda (David Doty)
+- b8b85fe: Merge pull request [#343](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/343) from UC-Davis-molecular-computing/remove-issue-annotation-job (David Doty)
+- a66ab14: remove the release workflow's issue-annotation job (David Doty)
+- dfafdaa: Merge pull request [#342](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/342) from UC-Davis-molecular-computing/fix-contributing-typo (David Doty)
+- cf3cd08: fix a garbled sentence in CONTRIBUTING about commit descriptions (David Doty)
+- 792d137: Merge pull request [#341](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/341) from UC-Davis-molecular-computing/no-redundant-issue-closing (David Doty)
+- 32fa6fa: stop closing issues from the release workflow; GitHub already does it (David Doty)
+
+
+[Changes][v0.22.1]
+
+
 <a id="v0.22.0"></a>
 ## [v0.22.0](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v0.22.0) - 2026-12-29
 
@@ -1817,6 +1901,8 @@ See https://github.com/UC-Davis-molecular-computing/scadnano/blob/master/README.
 [Changes][v0.5.0]
 
 
+[v1.0.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.1...v1.0.0
+[v0.22.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.0...v0.22.1
 [v0.22.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.21.1...v0.22.0
 [v0.21.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.21.0...v0.21.1
 [v0.21.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.20.1...v0.21.0
