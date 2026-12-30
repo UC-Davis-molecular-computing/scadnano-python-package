@@ -10265,7 +10265,7 @@ def _oxdna_get_helix_vectors(design: Design, helix: Helix) -> tuple[_OxdnaVector
     :return: return tuple (origin, forward, normal)
         origin  -- the starting point of the center of a helix, assumed to be at offset 0
         forward -- the direction in which the helix propagates
-        normal  -- a direction perpendicular to forward which represents the angle to the backbone at offset 0
+        normal  -- a direction perpendicular to forward which represents the angle to the backbone at min_offset
             for the forward Domain on the Helix.
     """
     group = design.groups[helix.group]
@@ -10401,8 +10401,9 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
     # propagate the modifier so it stays consistent accross domains
     for idx, helix in design.helices.items():
         if helix.max_offset is not None:
-            for offset in range(helix.min_offset + 1, helix.max_offset):
-                mod_map[idx][offset] += mod_map[idx][offset - 1]
+            # mod_map[idx] is indexed by offset relative to helix.min_offset
+            for i in range(1, helix.max_offset - helix.min_offset):
+                mod_map[idx][i] += mod_map[idx][i - 1]
         else:
             raise AssertionError("helix.max_offset should be non-None")
 
@@ -10446,6 +10447,8 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                 for offset in range(domain.start, domain.end):
                     if offset not in deletions:
                         mod = mod_map[domain.helix][offset - helix.min_offset]
+                        # helix roll is defined at min_offset, so count rotation from there
+                        num_rotations = offset - helix.min_offset + mod
 
                         # we have to check insertions first because they affect the index
                         if offset in insertions:
@@ -10455,7 +10458,7 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                                     origin_
                                     + forward * (offset + mod - num + j) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
                                 )
-                                norm = normal.rotate(step_rot * (offset + mod - num + j), forward)
+                                norm = normal.rotate(step_rot * (num_rotations - num + j), forward)
                                 # note oxDNA n vector points 3' to 5' opposite of scadnano forward vector
                                 forw = -forward if domain.forward else forward
                                 nuc = _OxdnaNucleotide(cen, norm, forw, seq[index])
@@ -10463,7 +10466,7 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                                 index += 1
 
                         cen = origin_ + forward * (offset + mod) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
-                        norm = normal.rotate(step_rot * (offset + mod), forward)
+                        norm = normal.rotate(step_rot * num_rotations, forward)
                         # note oxDNA n vector points 3' to 5' opposite of scadnano forward vector
                         forw = -forward if domain.forward else forward
                         nuc = _OxdnaNucleotide(cen, norm, forw, seq[index])
@@ -10559,7 +10562,8 @@ def _compute_extension_nucleotides(
     # rotate normal by angle about the forward vector to get vector pointing at backbone at attached_offset
     mod = mod_map[adj_dom.helix][offset - adj_helix.min_offset]
     cen = origin_ + forward * (offset + mod) * geometry.rise_per_base_pair * NM_TO_OX_UNITS
-    norm = normal.rotate(step_rot * (offset + mod), forward)
+    # helix roll is defined at min_offset, so count rotation from there
+    norm = normal.rotate(step_rot * (offset - adj_helix.min_offset + mod), forward)
     # note oxDNA n vector points 3' to 5' opposite of scadnano forward vector
     forw = -forward if adj_dom.forward else forward
     ext = strand.domains[0] if is_5p else strand.domains[-1]
