@@ -9482,6 +9482,92 @@ class TestBasePairs(unittest.TestCase):
         self.assertIn(5, base_pairs[0])
 
 
+class TestInsertionDeletionPreservesDNA(unittest.TestCase):
+    """Adding or removing an insertion or deletion should only change bases at its offset."""
+
+    @staticmethod
+    def design_with(seq: str, seq_reverse: str | None = None, **kwargs: Any) -> sc.Design:
+        # one or two strands from 0 to 8 on helix 0
+        design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+        deletions = kwargs.get("deletions", [])
+        insertions = kwargs.get("insertions", [])
+        for sequence, start, delta in [(seq, 0, 8), (seq_reverse, 8, -8)]:
+            if sequence is not None:
+                (
+                    design.draw_strand(0, start)
+                    .move(delta)
+                    .with_deletions(deletions)
+                    .with_insertions(insertions)
+                    .with_sequence(sequence)
+                )
+        return design
+
+    def check(self, design: sc.Design, *seqs: str) -> None:
+        self.assertEqual(list(seqs), [strand.dna_sequence for strand in design.strands])
+        # design can be written and read back
+        design2 = sc.Design.from_scadnano_json_str(design.to_json())
+        self.assertEqual(list(seqs), [strand.dna_sequence for strand in design2.strands])
+
+    def test_add_deletion(self) -> None:
+        design = self.design_with("ACGTTGCA", "TGCAACGT")
+        design.add_deletion(helix=0, offset=3)
+        self.check(design, "ACGTGCA", "TGCACGT")
+        design.add_deletion(helix=0, offset=3)  # already there, so no change
+        self.assertEqual([3], design.strands[0].bound_domains()[0].deletions)
+        self.check(design, "ACGTGCA", "TGCACGT")
+
+    def test_remove_deletion(self) -> None:
+        design = self.design_with("ACGTGCA", "TGCACGT", deletions=[3])
+        design.remove_deletion(helix=0, offset=3)
+        self.assertEqual([], design.strands[0].bound_domains()[0].deletions)
+        self.check(design, "ACG?TGCA", "TGCA?CGT")
+
+    def test_add_insertion(self) -> None:
+        design = self.design_with("ACGTTGCA", "TGCAACGT")
+        design.add_insertion(helix=0, offset=3, length=2)
+        self.check(design, "ACGT??TGCA", "TGCA??ACGT")
+
+    def test_remove_insertion(self) -> None:
+        design = self.design_with("ACGTCCTGCA", "TGCAGGACGT", insertions=[(3, 2)])
+        design.remove_insertion(helix=0, offset=3)
+        self.assertEqual([], design.strands[0].bound_domains()[0].insertions)
+        self.check(design, "ACGTTGCA", "TGCAACGT")
+
+    def test_remove_nonexistent_raises(self) -> None:
+        design = self.design_with("ACGTTGCA")
+        with self.assertRaises(sc.IllegalDesignError):
+            design.remove_deletion(helix=0, offset=3)
+        with self.assertRaises(sc.IllegalDesignError):
+            design.remove_insertion(helix=0, offset=3)
+        with self.assertRaises(sc.IllegalDesignError):
+            design.remove_deletion(helix=0, offset=12)
+
+    def test_no_dna(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).move(8)
+        design.add_deletion(helix=0, offset=3)
+        self.assertIsNone(design.strands[0].dna_sequence)
+
+    def test_internal_modifications_stay_on_their_bases(self) -> None:
+        mods = [sc.ModificationInternal(display_text=text, vendor_code=f"/i{text}/") for text in "ABCD"]
+
+        def new_design() -> sc.Design:
+            design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+            design.draw_strand(0, 0).move(8).cross(1).move(-8).with_sequence("ACGTTGCAACGTTGCA")
+            for idx, mod in zip([1, 3, 5, 10], mods):
+                design.strands[0].set_modification_internal(idx, mod)
+            return design
+
+        design = new_design()
+        design.add_deletion(helix=0, offset=3)
+        self.assertEqual({1: mods[0], 4: mods[2], 9: mods[3]}, design.strands[0].modifications_int)
+        self.check(design, "ACGTGCAACGTTGCA")
+
+        design = new_design()
+        design.add_insertion(helix=0, offset=3, length=2)
+        self.assertEqual({1: mods[0], 3: mods[1], 7: mods[2], 12: mods[3]}, design.strands[0].modifications_int)
+
+
 class TestHelixRollRelax(unittest.TestCase):
     def setUp(self) -> None:
         """
