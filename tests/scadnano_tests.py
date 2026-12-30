@@ -8337,6 +8337,37 @@ class TestOxdnaExport(unittest.TestCase):
         )
         self.assertEqual(expected, lines[1:])
 
+    def test_nonzero_min_offset(self) -> None:
+        """Shifting a design along its helices, including min_offset, should only translate the nucleotides."""
+
+        def shifted_system(shift: int):
+            helices = [sc.Helix(min_offset=shift, max_offset=shift + 20, roll=30) for _ in range(2)]
+            design = sc.Design(helices=helices, grid=sc.square)
+            design.draw_strand(0, shift).extension_5p(3).move(16).cross(1).move(-16).extension_3p(3)
+            design.draw_strand(0, shift + 16).move(-16)
+            design.add_deletion(0, shift + 4)
+            design.add_insertion(0, shift + 6, 3)
+            design.add_insertion(1, shift + 15, 2)
+            return _convert_design_to_oxdna_system(design)
+
+        expected_system = shifted_system(0)
+        for shift in (2, -3, 25):
+            with self.subTest(shift=shift):
+                actual_system = shifted_system(shift)
+                translation = sc.scadnano._OxdnaVector(0, 0, shift * self.RISE_PER_BASE_PAIR * self.NM_TO_OX_UNITS)
+                self.assertEqual(len(expected_system.strands), len(actual_system.strands))
+                for expected_strand, actual_strand in zip(expected_system.strands, actual_system.strands):
+                    self.assertEqual(len(expected_strand.nucleotides), len(actual_strand.nucleotides))
+                    for expected, actual in zip(expected_strand.nucleotides, actual_strand.nucleotides):
+                        for expected_vec, actual_vec in [
+                            (expected.center + translation, actual.center),
+                            (expected.normal, actual.normal),
+                            (expected.forward, actual.forward),
+                        ]:
+                            self.assertAlmostEqual(expected_vec.x, actual_vec.x)
+                            self.assertAlmostEqual(expected_vec.y, actual_vec.y)
+                            self.assertAlmostEqual(expected_vec.z, actual_vec.z)
+
     def test_basic_design(self) -> None:
         """ 2 double strands of length 7 connected across helices.
                   0      7
