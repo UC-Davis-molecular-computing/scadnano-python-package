@@ -1779,7 +1779,7 @@ class Helix(_JSONSerializable):
         major_ticks = json_map.get(major_ticks_key)
         major_tick_start = json_map.get(major_tick_start_key)
         major_tick_periodic_distances = json_map.get(major_tick_periodic_distances_key)
-        min_offset = optional_field(0, json_map, min_offset_key)
+        min_offset = json_map.get(min_offset_key)
         max_offset = json_map.get(max_offset_key)
         idx = json_map.get(idx_on_helix_key, -1)
 
@@ -7485,6 +7485,8 @@ class Design(_JSONSerializable):
                 if min_offset is None or min_offset > 0:
                     min_offset = 0
                 helix.min_offset = min_offset
+            if helix.major_tick_start is None:
+                helix.major_tick_start = helix.min_offset
 
     def strands_starting_on_helix(self, helix: int) -> list[Strand]:
         """Return list of :any:`Strand`'s that begin (have their 5' end)

@@ -2463,6 +2463,17 @@ class TestDesignFromJson(unittest.TestCase):
         self.design_pre_json = sc.Design(strands=[st_l, st_r, scaf], grid=sc.square)
         self.design_pre_json.assign_dna(scaf, "A" * 36)
 
+    def test_from_json_negative_offset_without_min_offset(self) -> None:
+        # Issue #394: missing min_offset in JSON should be inferred from domains (including negative starts).
+        json_str = (
+            '{"grid": "square", "helices": [{"max_offset": 8, "grid_position": [0, 0]}],'
+            '"strands": [{"color": "#f74308", "domains": [{"helix": 0, "forward": true, "start": -8, "end": 8}]}]}'
+        )
+        design = sc.Design.from_scadnano_json_str(json_str)
+        self.assertEqual(-8, design.helices[0].min_offset)
+        self.assertEqual(-8, design.helices[0].major_tick_start)
+        self.assertEqual(8, design.helices[0].max_offset)
+
     def test_from_json__from_and_to_file_contents(self) -> None:
         json_str = self.design_pre_json.to_json()
         json_map = json.loads(json_str)
