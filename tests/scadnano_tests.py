@@ -8591,6 +8591,44 @@ class TestOxviewExport(unittest.TestCase):
 
         self.assertEqual(oxv, oxv2)
 
+    def test_deletion_and_insertion_at_overlap_boundaries(self) -> None:
+        """Issue #372: oxView export handles deletions and insertions at leftmost, middle, and rightmost overlap offsets."""
+        for kind in ("deletion", "insertion"):
+            for offset in (0, 4, 9):
+                with self.subTest(kind=kind, offset=offset):
+                    design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+                    design.draw_strand(0, 0).move(10)
+                    design.draw_strand(0, 10).move(-10)
+                    if kind == "deletion":
+                        design.add_deletion(0, offset)
+                        expected_len = 9
+                    else:
+                        design.add_insertion(0, offset, 1)
+                        expected_len = 11
+
+                    ox = design.to_oxview_json()
+                    s0, s1 = ox["systems"][0]["strands"]
+                    self.assertEqual(expected_len, len(s0["monomers"]))
+                    self.assertEqual(expected_len, len(s1["monomers"]))
+                    for idx, m0 in enumerate(s0["monomers"]):
+                        partner_id = s1["monomers"][expected_len - 1 - idx]["id"]
+                        self.assertEqual(partner_id, m0["bp"])
+                        self.assertEqual(m0["id"], s1["monomers"][expected_len - 1 - idx]["bp"])
+
+    def test_all_deleted_overlap_produces_no_base_pairs(self) -> None:
+        """An overlap where every offset is deleted should not crash or emit base pairs."""
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).move(4)
+        design.draw_strand(0, 5).move(-2)
+        design.add_deletion(0, 3)
+
+        ox = design.to_oxview_json()
+        s0, s1 = ox["systems"][0]["strands"]
+        for m in s0["monomers"]:
+            self.assertNotIn("bp", m)
+        for m in s1["monomers"]:
+            self.assertNotIn("bp", m)
+
 
 class TestOxdnaExport(unittest.TestCase):
     def setUp(self) -> None:

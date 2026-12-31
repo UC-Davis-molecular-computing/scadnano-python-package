@@ -8737,16 +8737,27 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                         if not domain1.overlaps(domain2):
                             continue
                         overlap_left, overlap_right = domain1.compute_overlap(domain2)
-                        s1_left = domain1.domain_offset_to_strand_dna_idx(overlap_left, False)
-                        s1_right = domain1.domain_offset_to_strand_dna_idx(overlap_right, False)
-                        s2_left = domain2.domain_offset_to_strand_dna_idx(overlap_left, False)
-                        s2_right = domain2.domain_offset_to_strand_dna_idx(overlap_right, False)
+                        overlap_right_incl = overlap_right - 1
+                        while overlap_left in domain1.deletions or overlap_left in domain2.deletions:
+                            overlap_left += 1
+                        while overlap_right_incl in domain1.deletions or overlap_right_incl in domain2.deletions:
+                            overlap_right_incl -= 1
+                        if overlap_left > overlap_right_incl:
+                            continue
+                        s1_left = domain1.domain_offset_to_strand_dna_idx(overlap_left, domain1.forward)
+                        s1_right = domain1.domain_offset_to_strand_dna_idx(
+                            overlap_right_incl, not domain1.forward
+                        )
+                        s2_left = domain2.domain_offset_to_strand_dna_idx(overlap_left, domain2.forward)
+                        s2_right = domain2.domain_offset_to_strand_dna_idx(
+                            overlap_right_incl, not domain2.forward
+                        )
                         if domain1.forward:
-                            d1range = range(s1_left, s1_right)
-                            d2range = range(s2_left, s2_right, -1)
+                            d1range = range(s1_left, s1_right + 1)
+                            d2range = range(s2_left, s2_right - 1, -1)
                         else:
-                            d1range = range(s1_right + 1, s1_left + 1)
-                            d2range = range(s2_right - 1, s2_left - 1, -1)
+                            d1range = range(s1_right, s1_left + 1)
+                            d2range = range(s2_right, s2_left - 1, -1)
                         assert len(d1range) == len(d2range)
 
                         # Check for mismatches, and do not add a pair if the bases are *known*
