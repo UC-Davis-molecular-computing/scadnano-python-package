@@ -2378,12 +2378,29 @@ class Domain(_JSONSerializable):
     #     return True
 
     def set_start(self, new_start: int) -> None:
-        self.start = new_start
-        self._check_start_end()
+        """Sets :data:`Domain.start` to `new_start`. See :meth:`Design.set_start` for what happens to
+        the DNA sequence, internal modifications, insertions, and deletions."""
+        self._set_start_end(new_start, self.end)
 
     def set_end(self, new_end: int) -> None:
-        self.end = new_end
-        self._check_start_end()
+        """Sets :data:`Domain.end` to `new_end`. See :meth:`Design.set_end` for what happens to
+        the DNA sequence, internal modifications, insertions, and deletions."""
+        self._set_start_end(self.start, new_end)
+
+    def _set_start_end(self, new_start: int, new_end: int) -> None:
+        if new_start >= new_end:
+            msg = f"start = {new_start} must be less than end = {new_end}"
+            if self._parent_strand is None:
+                raise ValueError(f"{msg}\n_parent_strand has not yet been set")
+            raise StrandError(self._parent_strand, msg)
+
+        # remove insertions and deletions at the offsets that are removed
+        def removed(offset: int) -> bool:
+            return self.contains_offset(offset) and not new_start <= offset < new_end
+
+        deletions = [offset for offset in self.deletions if not removed(offset)]
+        insertions = [insertion for insertion in self.insertions if not removed(insertion[0])]
+        self._replace_keeping_bases(new_start, new_end, deletions, insertions)
 
     def offset_5p(self) -> int:
         """5' offset of this :any:`Domain`, INCLUSIVE."""
@@ -2419,58 +2436,72 @@ class Domain(_JSONSerializable):
         """Number of bases in this Domain."""
         return self.end - self.start - len(self.deletions) + self._num_insertions()
 
-    def _num_bases_at_offsets(self) -> list[int]:
+    def _num_bases_at_offsets(self) -> dict[int, int]:
         # number of bases at each offset of this Domain, from left to right
-        num_bases = [1] * (self.end - self.start)
+        num_bases = {offset: 1 for offset in range(self.start, self.end)}
         for offset in self.deletions:
-            num_bases[offset - self.start] -= 1
+            num_bases[offset] -= 1
         for offset, length in self.insertions:
-            num_bases[offset - self.start] += length
+            num_bases[offset] += length
         return num_bases
 
-    def _replace_insertions_deletions(self, deletions: list[int], insertions: list[tuple[int, int]]) -> None:
-        # Sets self.deletions and self.insertions, so that every other base of the Strand keeps its DNA and its
-        # internal modification. At an offset where the number of bases changes, the leftmost bases (on the
-        # helix, for both forward and reverse domains) are kept. Bases after those are removed, or added as
-        # wildcards.
-        strand = self.strand()
+    def _replace_keeping_bases(
+        self, start: int, end: int, deletions: list[int], insertions: list[tuple[int, int]]
+    ) -> None:
+        # Sets self.start, self.end, self.deletions and self.insertions, so that every other base of the Strand
+        # keeps its DNA and its internal modification. At an offset where the number of bases changes, the
+        # leftmost bases (on the helix, for both forward and reverse domains) are kept. Bases after those are
+        # removed, or added as wildcards.
+        strand = self._parent_strand
+        if strand is not None and not any(domain is self for domain in strand.domains):
+            strand = None  # self is a copy of a Domain, or was removed from the Strand
         seq = self.dna_sequence
-        if seq is None and len(strand.modifications_int) == 0:
+
+        def replace() -> None:
+            self.start, self.end = start, end
+            self.deletions, self.insertions = deletions, insertions
+
+        def has_offsets_outside() -> bool:
+            return any(not self.contains_offset(offset) for offset in self.deletions + self.insertion_offsets())
+
+        if seq is None and (strand is None or len(strand.modifications_int) == 0):
             # nothing to keep, so skip the work below, which takes time proportional to the length of this Domain
-            self.deletions = deletions
-            self.insertions = insertions
+            replace()
             return
 
         old_length = self.dna_length()
-        offsets_outside = [
-            offset for offset in self.deletions + self.insertion_offsets() if not self.contains_offset(offset)
-        ]
-        if len(offsets_outside) > 0 or (seq is not None and len(seq) != old_length):
-            # This Domain was already inconsistent, e.g., self.insertions was set directly after assigning DNA, or
-            # Design.set_end moved the end past a deletion. So it is not known which base is at which offset.
-            self.deletions = deletions
-            self.insertions = insertions
+        if has_offsets_outside() or (seq is not None and len(seq) != old_length):
+            # This Domain was already inconsistent, e.g., self.insertions was set directly after assigning DNA.
+            # So it is not known which base is at which offset.
+            replace()
             return
 
         old_num_bases = self._num_bases_at_offsets()
         # index of this Domain's first base in the Strand's DNA sequence
-        start_idx = self.get_seq_start_idx()
+        start_idx = self.get_seq_start_idx() if strand is not None else 0
 
-        self.deletions = deletions
-        self.insertions = insertions
+        replace()
+
+        # for each old offset, index in this Domain of its leftmost base before the change, counting from the left
+        old_idx_at_offset: dict[int, int] = {}
+        old_idx = 0
+        for offset, num_old in old_num_bases.items():
+            old_idx_at_offset[offset] = old_idx
+            old_idx += num_old
 
         # for each new base, index in this Domain of the same base before the change, or None if there is none
         old_idxs: list[int | None] = []
-        old_idx = 0
-        for num_old, num_new in zip(old_num_bases, self._num_bases_at_offsets()):
-            old_idxs.extend(old_idx + i if i < num_old else None for i in range(num_new))
-            old_idx += num_old
+        for offset, num_new in self._num_bases_at_offsets().items():
+            num_old = old_num_bases.get(offset, 0)
+            old_idxs.extend(old_idx_at_offset[offset] + i if i < num_old else None for i in range(num_new))
         if not self.forward:
             old_idxs = [None if idx is None else old_length - 1 - idx for idx in reversed(old_idxs)]
 
         if seq is not None:
             self.dna_sequence = "".join(DNA_base_wildcard if idx is None else seq[idx] for idx in old_idxs)
 
+        if strand is None:
+            return
         length_increase = self.dna_length() - old_length
         new_mods: dict[int, ModificationInternal] = {}
         for idx, mod in strand.modifications_int.items():
@@ -6617,7 +6648,7 @@ class Design(_JSONSerializable):
 
     @staticmethod
     def _cadnano_v2_import_extract_deletions(skip_table: dict[int, Any], start: int, end: int) -> list[int]:
-        """Routines which converts cadnano skips to scadnano deletions"""
+        """Routine which converts cadnano skips to scadnano deletions, from `start` to `end`, EXCLUSIVE"""
         to_return: list[int] = []
         for base_id in range(start, end):
             if skip_table[base_id] == -1:
@@ -6628,7 +6659,7 @@ class Design(_JSONSerializable):
     def _cadnano_v2_import_extract_insertions(
         loop_table: dict[int, Any], start: int, end: int
     ) -> list[tuple[int, int]]:
-        """Routines which converts cadnano skips to scadnano insertions"""
+        """Routine which converts cadnano loops to scadnano insertions, from `start` to `end`, EXCLUSIVE"""
         to_return: list[tuple[int, int]] = []
         for base_id in range(start, end):
             if loop_table[base_id] != 0:
@@ -6689,9 +6720,11 @@ class Design(_JSONSerializable):
                         direction_forward,
                         min(start, end),
                         max(start, end) + 1,
-                        deletions=Design._cadnano_v2_import_extract_deletions(vstrands[old_helix]["skip"], start, end),
+                        deletions=Design._cadnano_v2_import_extract_deletions(
+                            vstrands[old_helix]["skip"], start, end + 1
+                        ),
                         insertions=Design._cadnano_v2_import_extract_insertions(
-                            vstrands[old_helix]["loop"], start, end
+                            vstrands[old_helix]["loop"], start, end + 1
                         ),
                     )
                 )
@@ -6709,15 +6742,22 @@ class Design(_JSONSerializable):
 
     @staticmethod
     def _cadnano_v2_import_circular_strands_merge_first_last_domains(domains: list[Domain]) -> None:
-        """When we create domains for circular strands in the cadnano import routine, we may end up
-        with a fake crossover if first and last domain are on same helix, we have to merge them
-        if it is the case.
+        """When we create domains for circular strands in the cadnano import routine, we may start in the
+        middle of a domain. Then its two parts are the first and last domain, and we have to merge them.
+        The first and last domain can also be on the same helix but not adjacent, if there is a crossover
+        between them, or be the same one if there is only one.
         """
-        if domains[0].helix != domains[-1].helix:
+        first, last = domains[0], domains[-1]
+        if len(domains) == 1 or first.helix != last.helix or first.forward != last.forward:
+            return
+        # the 3' end of last must be next to the 5' end of first
+        left, right = (last, first) if first.forward else (first, last)
+        if left.end != right.start:
             return
 
-        domains[0].start = min(domains[0].start, domains[-1].start)
-        domains[0].end = max(domains[0].end, domains[-1].end)
+        first.start, first.end = left.start, right.end
+        first.deletions = left.deletions + right.deletions
+        first.insertions = left.insertions + right.insertions
 
         del domains[-1]
 
@@ -7154,10 +7194,31 @@ class Design(_JSONSerializable):
             helix_to_dct[strand_type][start_to][:2] = [helix_from, start_from]
         elif forward_from and forward_to:
             helix_from_dct[strand_type][end_from - 1][2:] = [helix_to, start_to]
-            helix_to_dct[strand_type][end_to - 1][:2] = [helix_from, start_from]
+            helix_to_dct[strand_type][start_to][:2] = [helix_from, end_from - 1]
         elif not forward_from and not forward_to:
             helix_from_dct[strand_type][start_from][2:] = [helix_to, end_to - 1]
-            helix_to_dct[strand_type][start_to][:2] = [helix_from, end_from - 1]
+            helix_to_dct[strand_type][end_to - 1][:2] = [helix_from, start_from]
+
+    def _cadnano_v2_check_paranemic_crossovers(self, strand: Strand) -> None:
+        """cadnano takes the direction of the strands on a helix from its row and column: the scaffold goes
+        forward if row + column is even. So a crossover between domains in the same direction is only possible
+        between helices whose rows + columns are both even or both odd."""
+        domains = strand.bound_domains()
+        next_domains = domains[1:] + (domains[:1] if strand.circular else [])
+        for domain, next_domain in zip(domains, next_domains):
+            if domain.forward != next_domain.forward or domain.helix == next_domain.helix:
+                continue
+            for helix_idx in (domain.helix, next_domain.helix):
+                grid_position = self.helices[helix_idx].grid_position
+                assert grid_position is not None
+                if sum(grid_position) % 2 != helix_idx % 2:
+                    raise ValueError(
+                        f"cannot export the crossover between helices {domain.helix} and {next_domain.helix} to "
+                        f"cadnano v2. The domains before and after it have the same direction (a paranemic "
+                        f"crossover). For this, cadnano requires the index of each of the two helices to be even "
+                        f"if the sum of the two coordinates of its grid_position is even, and odd if it is odd, "
+                        f"but helix {helix_idx} has grid_position {grid_position}."
+                    )
 
     @staticmethod
     def _cadnano_v2_color_of_stap(color: Color, domain: Domain) -> list[int]:
@@ -7195,11 +7256,11 @@ class Design(_JSONSerializable):
         # if the strand is circular, we need to close the loop
         if strand.circular:
             first_domain = strand.first_bound_domain()
-            first_helix = dct["vstrands"][first_domain.helix]
+            first_helix = dct["vstrands"][helices_ids_reverse[first_domain.helix]]
             first_start, first_end, first_forward = first_domain.start, first_domain.end, first_domain.forward
 
             last_domain = strand.last_bound_domain()
-            last_helix = dct["vstrands"][last_domain.helix]
+            last_helix = dct["vstrands"][helices_ids_reverse[last_domain.helix]]
             last_start, last_end, last_forward = last_domain.start, last_domain.end, last_domain.forward
 
             the_base_from = last_end - 1
@@ -7336,6 +7397,8 @@ class Design(_JSONSerializable):
                         "going forward and odd helices have the scaffold going backward see "
                         f"the spec v2.txt Note 4. {domain}"
                     )
+
+            self._cadnano_v2_check_paranemic_crossovers(strand)
 
         """Filling the helices with blank.
         """
@@ -7779,7 +7842,7 @@ class Design(_JSONSerializable):
         there is also an insertion at `offset`). All other bases keep their DNA and internal modifications."""
         for domain in self._domains_at_nonempty(helix, offset):
             if offset not in domain.deletions:
-                domain._replace_insertions_deletions(domain.deletions + [offset], domain.insertions)
+                domain._replace_keeping_bases(domain.start, domain.end, domain.deletions + [offset], domain.insertions)
 
     def remove_deletion(self, helix: int, offset: int) -> None:
         """Removes the deletion from every :class:`scadnano.Strand` at the given helix and base offset.
@@ -7793,7 +7856,9 @@ class Design(_JSONSerializable):
         if len(domains) == 0:
             raise IllegalDesignError(f"no deletions are at helix {helix} offset {offset}")
         for domain in domains:
-            domain._replace_insertions_deletions([d for d in domain.deletions if d != offset], domain.insertions)
+            domain._replace_keeping_bases(
+                domain.start, domain.end, [d for d in domain.deletions if d != offset], domain.insertions
+            )
 
     def add_insertion(self, helix: int, offset: int, length: int) -> None:
         """Adds an insertion with the given length to every :class:`scadnano.Strand`
@@ -7803,7 +7868,9 @@ class Design(_JSONSerializable):
         right of the existing base at `offset` (so for a reverse :any:`Domain`, they are before it in 5' to 3'
         order). All other bases keep their DNA and internal modifications."""
         for domain in self._domains_at_nonempty(helix, offset):
-            domain._replace_insertions_deletions(domain.deletions, domain.insertions + [(offset, length)])
+            domain._replace_keeping_bases(
+                domain.start, domain.end, domain.deletions, domain.insertions + [(offset, length)]
+            )
 
     def remove_insertion(self, helix: int, offset: int) -> None:
         """Removes the insertion from every :class:`scadnano.Strand` at the given helix and base offset.
@@ -7821,8 +7888,8 @@ class Design(_JSONSerializable):
         if len(domains) == 0:
             raise IllegalDesignError(f"no insertions are at helix {helix} offset {offset}")
         for domain in domains:
-            domain._replace_insertions_deletions(
-                domain.deletions, [ins for ins in domain.insertions if ins[0] != offset]
+            domain._replace_keeping_bases(
+                domain.start, domain.end, domain.deletions, [ins for ins in domain.insertions if ins[0] != offset]
             )
 
     def _domains_at_nonempty(self, helix: int, offset: int) -> list[Domain]:
@@ -7832,23 +7899,38 @@ class Design(_JSONSerializable):
         return domains
 
     def set_start(self, domain: Domain, start: int) -> None:
-        """Sets ``Domain.start`` to `start`."""
+        """Sets ``Domain.start`` to `start`.
+
+        If the :any:`Strand` has a DNA sequence, the bases that are still in `domain` stay at the same offsets,
+        with their DNA and internal modifications, and new bases are :py:const:`DNA_base_wildcard`.
+        Bases outside of the new start are removed, with their internal modifications, insertions, and deletions.
+
+        To move a whole :any:`Domain` along with its DNA sequence, assign the DNA sequence again afterwards."""
         assert domain in (domain for strand in self.strands for domain in strand.domains)
         domain.set_start(start)
         self._check_strands_overlap_legally(domain)
 
     def set_end(self, domain: Domain, end: int) -> None:
-        """Sets ``Domain.end`` to `end`."""
+        """Sets ``Domain.end`` to `end`.
+
+        If the :any:`Strand` has a DNA sequence, the bases that are still in `domain` stay at the same offsets,
+        with their DNA and internal modifications, and new bases are :py:const:`DNA_base_wildcard`.
+        Bases outside of the new end are removed, with their internal modifications, insertions, and deletions.
+
+        To move a whole :any:`Domain` along with its DNA sequence, assign the DNA sequence again afterwards."""
         assert domain in (domain for strand in self.strands for domain in strand.domains)
         domain.set_end(end)
         self._check_strands_overlap_legally(domain)
 
     def move_strand_offsets(self, delta: int) -> None:
-        """Moves all strands backward (if `delta` < 0) or forward (if `delta` > 0) by `delta`."""
+        """Moves all strands backward (if `delta` < 0) or forward (if `delta` > 0) by `delta`,
+        along with their insertions, deletions, DNA sequences, and modifications."""
         for strand in self.strands:
             for domain in strand.bound_domains():
                 domain.start += delta
                 domain.end += delta
+                domain.deletions = [offset + delta for offset in domain.deletions]
+                domain.insertions = [(offset + delta, length) for offset, length in domain.insertions]
         self._check_strands_overlap_legally()
 
     def move_strands_on_helices(self, delta: int) -> None:
