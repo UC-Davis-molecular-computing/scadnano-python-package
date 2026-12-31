@@ -6628,7 +6628,11 @@ class Design(_JSONSerializable):
 
     @staticmethod
     def _cadnano_v2_import_find_strand_color(
-        vstrands: VStrands, strand_type: str, strand_5_end_base: int, strand_5_end_helix: int
+        vstrands: VStrands,
+        strand_type: str,
+        strand_5_end_base: int,
+        strand_5_end_helix: int,
+        circular_domains: list[Domain] | None = None,
     ) -> Color:
         """Routine that finds the color of a cadnano v2 strand."""
         color: Color = default_cadnano_strand_color
@@ -6640,10 +6644,16 @@ class Design(_JSONSerializable):
             base_id: int
             stap_color: int
 
-            for base_id, stap_color in vstrands[strand_5_end_helix]["stap_colors"]:
-                if base_id == strand_5_end_base:
-                    color = Color.from_cadnano_v2_int_hex(stap_color)
-                    break
+            if circular_domains is not None:
+                for domain in circular_domains:
+                    for base_id, stap_color in vstrands[domain.helix]["stap_colors"]:
+                        if domain.start <= base_id < domain.end:
+                            return Color.from_cadnano_v2_int_hex(stap_color)
+            else:
+                for base_id, stap_color in vstrands[strand_5_end_helix]["stap_colors"]:
+                    if base_id == strand_5_end_base:
+                        color = Color.from_cadnano_v2_int_hex(stap_color)
+                        break
         return color
 
     @staticmethod
@@ -6779,15 +6789,19 @@ class Design(_JSONSerializable):
             vstrands, strand_type, helix_num, base_id, id_from, base_from
         )
 
-        strand_color = Design._cadnano_v2_import_find_strand_color(
-            vstrands, strand_type, strand_5_end_base, strand_5_end_helix
-        )
         domains: list[Domain] = Design._cadnano_v2_import_explore_domains(
             vstrands, seen, strand_type, strand_5_end_base, strand_5_end_helix
         )
         # merge first and last domain if circular
         if is_circular:
             Design._cadnano_v2_import_circular_strands_merge_first_last_domains(domains)
+        strand_color = Design._cadnano_v2_import_find_strand_color(
+            vstrands,
+            strand_type,
+            strand_5_end_base,
+            strand_5_end_helix,
+            circular_domains=domains if is_circular else None,
+        )
         domains_loopouts = cast(
             list[Domain | Loopout | Extension],  # noqa
             domains,

@@ -1137,6 +1137,18 @@ class TestImportCadnanoV2(unittest.TestCase):
             directory=self.output_path, filename=f"test_32_helix_rectangle.{sc.default_scadnano_file_extension}"
         )
 
+    def test_circular_staple_preserves_color(self) -> None:
+        # Issue #396: circular staples should keep their color from stap_colors regardless of
+        # which base _cadnano_v2_import_find_5_end happens to return.
+        expected_color = sc.Color(170, 0, 187)
+        design = sc.Design(helices=[sc.Helix(max_offset=32) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 20).move(-15).cross(1).move(15).as_circular().with_color(expected_color)
+
+        imported = sc.Design.from_cadnano_v2(json_dict=json.loads(design.to_cadnano_v2_json()))
+        self.assertEqual(1, len(imported.strands))
+        self.assertTrue(imported.strands[0].circular)
+        self.assertEqual(expected_color, imported.strands[0].color)
+
     def test_helices_order(self) -> None:
         design = sc.Design.from_cadnano_v2(directory=self.input_path, filename="test_helices_order.json")
         self.assertEqual(11, len(design.helices))
