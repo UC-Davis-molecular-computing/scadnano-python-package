@@ -79,6 +79,7 @@ from typing import (
     Iterator,
     Sequence,
     Iterable,
+    Mapping,
     Type,
     cast,
     Any,
@@ -3098,6 +3099,10 @@ class Extension(_JSONSerializable):
 
     _parent_strand: Strand | None = field(init=False, repr=False, compare=False, default=None)
 
+    def __post_init__(self) -> None:
+        if self.num_bases < 0:
+            raise IllegalDesignError(f"num_bases of an Extension must be nonnegative but is {self.num_bases}")
+
     def to_json_serializable(self, suppress_indent: bool = True, **kwargs: Any) -> dict[str, Any] | NoIndent:
         json_map: dict[str, Any] = {extension_key: self.num_bases}
         self._add_display_length_if_not_default(json_map)
@@ -4444,6 +4449,9 @@ class Strand(_JSONSerializable):
             if isinstance(domain, Extension):
                 raise StrandError(self, "cannot have an Extension in the middle of domains")
 
+        if self.circular and self.contains_extensions():
+            raise StrandError(self, "cannot have an Extension on a circular strand")
+
         for domain1, domain2 in _pairwise(self.domains):
             if isinstance(domain1, Loopout) and isinstance(domain2, Loopout):
                 raise StrandError(self, "cannot have two consecutive Loopouts in a strand")
@@ -4866,8 +4874,6 @@ class Strand(_JSONSerializable):
 
     def _ensure_modifications_legal(self, check_offsets_legal: bool = False) -> None:
         if check_offsets_legal:
-            if self.dna_sequence is None:
-                raise IllegalDesignError("must assign DNA sequence first")
             mod_i_offsets_list = list(self.modifications_int.keys())
             min_offset = min(mod_i_offsets_list) if len(mod_i_offsets_list) > 0 else None
             max_offset = max(mod_i_offsets_list) if len(mod_i_offsets_list) > 0 else None
@@ -4875,10 +4881,10 @@ class Strand(_JSONSerializable):
                 raise IllegalDesignError(
                     f"smallest offset is {min_offset} but must be nonnegative: {self.modifications_int}"
                 )
-            if max_offset is not None and max_offset > len(self.dna_sequence):
+            if max_offset is not None and max_offset >= self.dna_length():
                 raise IllegalDesignError(
-                    f"largest offset is {max_offset} but must be at most "
-                    f"{len(self.dna_sequence)}: "
+                    f"largest offset is {max_offset} but must be less than the length of the strand, "
+                    f"{self.dna_length()}: "
                     f"{self.modifications_int}"
                 )
 
@@ -4900,10 +4906,10 @@ class Strand(_JSONSerializable):
             :py:data:`ModificationInternal`'s represented with text codes, e.g., for IDT DNA, using
             "/5Biosg/ACGT" for sequence ACGT with a 5' biotin modification.
         """
-        self._ensure_modifications_legal(check_offsets_legal=True)
-
         if self.dna_sequence is None:
-            raise ValueError("DNA sequence has not been assigned yet")
+            raise IllegalDesignError("must assign DNA sequence first")
+
+        self._ensure_modifications_legal(check_offsets_legal=True)
 
         ret_list: list[str] = []
 
@@ -6621,26 +6627,31 @@ class Design(_JSONSerializable):
         if len(all_mods) > 0:  # legacy code for when modifications were stored in a single dict
             assert len(mods_5p) == 0 and len(mods_3p) == 0 and len(mods_int) == 0
             legacy = True
-        elif len(mods_5p) > 0 or len(mods_3p) > 0 or len(mods_int) > 0:
-            assert len(all_mods) == 0
+        else:
             legacy = False
-        else:  # no modifications
-            return
+
+        def find_mod(mods: Mapping[str, Modification], mod_code: str, design_key: str) -> Modification:
+            if legacy:
+                mods, design_key = all_mods, design_modifications_key
+            if mod_code not in mods:
+                raise IllegalDesignError(
+                    f"a strand has the modification {mod_code}, but it is not in {design_key} of the design"
+                )
+            return mods[mod_code]
 
         for strand, strand_json in zip(strands, strand_jsons):
             if modification_5p_key in strand_json:
-                mod_code = strand_json[modification_5p_key]
-                strand.modification_5p = cast(Modification5Prime, all_mods[mod_code]) if legacy else mods_5p[mod_code]
+                mod = find_mod(mods_5p, strand_json[modification_5p_key], design_modifications_5p_key)
+                strand.modification_5p = cast(Modification5Prime, mod)
             if modification_3p_key in strand_json:
-                mod_code = strand_json[modification_3p_key]
-                strand.modification_3p = cast(Modification3Prime, all_mods[mod_code]) if legacy else mods_3p[mod_code]
+                mod = find_mod(mods_3p, strand_json[modification_3p_key], design_modifications_3p_key)
+                strand.modification_3p = cast(Modification3Prime, mod)
             if modifications_int_key in strand_json:
                 mod_names_by_offset = strand_json[modifications_int_key]
                 for offset_str, mod_code in mod_names_by_offset.items():
-                    offset = int(offset_str)
-                    strand.modifications_int[offset] = (
-                        cast(ModificationInternal, all_mods[mod_code]) if legacy else mods_int[mod_code]
-                    )
+                    mod = find_mod(mods_int, mod_code, design_modifications_int_key)
+                    strand.modifications_int[int(offset_str)] = cast(ModificationInternal, mod)
+                strand._ensure_modifications_legal(check_offsets_legal=True)
 
     @staticmethod
     def _cadnano_v2_import_find_5_end(

@@ -2738,6 +2738,79 @@ class TestDesignFromJson(unittest.TestCase):
                 read(version, grid_position=[2, 3])
 
 
+class TestIllegalStrandsInJson(unittest.TestCase):
+    """Strands that cannot be made with the API should not be read from a file either."""
+
+    domain: dict = {"helix": 0, "forward": True, "start": 0, "end": 8}
+    mods_5p: dict = {"/5Biosg/": {"display_text": "B", "vendor_code": "/5Biosg/", "location": "5'"}}
+    mods_int: dict = {"/iBiodT/": {"display_text": "B", "vendor_code": "/iBiodT/", "location": "internal"}}
+
+    def read(self, strand: dict, **design_fields: Any) -> sc.Design:
+        json_map = {
+            "version": "1.0.0",
+            "grid": "square",
+            "helices": [{"max_offset": 32, "grid_position": [0, 0]}],
+            "strands": [{"color": "#f74308", "domains": [self.domain], **strand}],
+            **design_fields,
+        }
+        return sc.Design.from_scadnano_json_str(json.dumps(json_map))
+
+    def test_extension_on_circular_strand(self) -> None:
+        extension = {"extension_num_bases": 4}
+        for domains in ([extension, self.domain], [self.domain, extension]):
+            with self.subTest(domains=domains):
+                self.assertEqual(12, self.read({"domains": domains}).strands[0].dna_length())
+                with self.assertRaises(sc.IllegalDesignError):
+                    self.read({"circular": True, "domains": domains})
+
+    def test_extension_of_negative_length(self) -> None:
+        with self.assertRaises(sc.IllegalDesignError):
+            self.read({"domains": [{"extension_num_bases": -3}, self.domain]})
+
+    def test_internal_modification_offset(self) -> None:
+        for sequence in ({}, {"sequence": "AAAACCCC"}):
+            for offset, legal in [(-1, False), (0, True), (7, True), (8, False), (20, False)]:
+                with self.subTest(sequence=sequence, offset=offset):
+                    strand = {"internal_modifications": {str(offset): "/iBiodT/"}, **sequence}
+                    if legal:
+                        design = self.read(strand, modifications_int_in_design=self.mods_int)
+                        self.assertEqual([offset], list(design.strands[0].modifications_int))
+                    else:
+                        with self.assertRaises(sc.IllegalDesignError):
+                            self.read(strand, modifications_int_in_design=self.mods_int)
+
+    def test_vendor_dna_sequence_internal_modification_after_last_base(self) -> None:
+        strand = self.read({"sequence": "AAAACCCC"}).strands[0]
+        strand.modifications_int[8] = sc.ModificationInternal(vendor_code="/iBiodT/", display_text="B")
+        with self.assertRaises(sc.IllegalDesignError):
+            strand.vendor_dna_sequence()
+
+    def test_modification_missing_from_design(self) -> None:
+        for strand in (
+            {"5prime_modification": "/5Biosg/"},
+            {"3prime_modification": "/3Bio/"},
+            {"internal_modifications": {"3": "/iBiodT/"}},
+        ):
+            code = next(iter(strand.values()))
+            code = code["3"] if isinstance(code, dict) else code
+            other = {"/other/": {"display_text": "B", "vendor_code": "/other/", "location": "5'"}}
+            for design_fields in ({}, {"modifications_5p_in_design": other}, {"modifications_in_design": other}):
+                with self.subTest(strand=strand, design_fields=design_fields):
+                    with self.assertRaisesRegex(sc.IllegalDesignError, code):
+                        self.read(strand, **design_fields)
+
+    def test_modifications_in_design_are_read(self) -> None:
+        strand = {"5prime_modification": "/5Biosg/", "internal_modifications": {"3": "/iBiodT/"}}
+        for design_fields in (
+            {"modifications_5p_in_design": self.mods_5p, "modifications_int_in_design": self.mods_int},
+            {"modifications_in_design": {**self.mods_5p, **self.mods_int}},
+        ):
+            with self.subTest(design_fields=design_fields):
+                read_strand = self.read(strand, **design_fields).strands[0]
+                self.assertEqual("/5Biosg/", read_strand.modification_5p.vendor_code)
+                self.assertEqual("/iBiodT/", read_strand.modifications_int[3].vendor_code)
+
+
 class TestStrandReversePolarity(unittest.TestCase):
     """
     Tests reversing polarity of all strands in the system.
