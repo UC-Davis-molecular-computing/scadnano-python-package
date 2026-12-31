@@ -1333,6 +1333,33 @@ class TestImportCadnanoV2(unittest.TestCase):
             directory=self.output_path, filename=f"{file_name}.{sc.default_scadnano_file_extension}"
         )
 
+    def test_circular_strands_keep_color(self) -> None:
+        for is_scaffold in (False, True):
+            for start in range(6, 23):  # where the strand starts determines where the export writes its color
+                with self.subTest(is_scaffold=is_scaffold, start=start):
+                    color = sc.Color(170, 0, 187)
+                    design = sc.Design(helices=[sc.Helix(max_offset=32) for _ in range(2)], grid=sc.square)
+                    # cadnano scaffolds go forward on even helices, and here staples go the other way
+                    first, second = (24, 4) if is_scaffold else (4, 24)
+                    strand_builder = design.draw_strand(0, start).to(first).cross(1).to(second).cross(0).to(start)
+                    strand_builder.as_circular().with_color(color)
+                    design.strands[0].is_scaffold = is_scaffold
+                    imported = sc.Design.from_cadnano_v2(json_dict=json.loads(design.to_cadnano_v2_json()))
+                    self.assertEqual(1, len(imported.strands))
+                    self.assertTrue(imported.strands[0].circular)
+                    self.assertEqual(color, imported.strands[0].color)
+
+    def test_scaffold_colors(self) -> None:
+        color = sc.Color(255, 0, 0)
+        design = sc.Design(helices=[sc.Helix(max_offset=32) for _ in range(3)], grid=sc.square)
+        design.draw_strand(0, 0).move(16).cross(1).move(-16).as_scaffold().with_color(color)
+        design.draw_strand(2, 0).move(16).as_scaffold().with_color(sc.default_scaffold_color)
+        exported = design.to_cadnano_v2_serializable()
+        self.assertEqual([[0, 0xFF0000]], exported["vstrands"][0]["scaf_colors"])
+        self.assertNotIn("scaf_colors", exported["vstrands"][2])
+        imported = sc.Design.from_cadnano_v2(json_dict=exported)
+        self.assertEqual([color, sc.default_scaffold_color], [strand.color for strand in imported.strands])
+
 
 class TestExportDNASequences(unittest.TestCase):
     def setUp(self) -> None:
@@ -1687,6 +1714,31 @@ col major top-left domain start: ABCDEFLHJGIKMNOPQR
         )
         contents = design.to_idt_bulk_input_format()
         self.assertEqual("strand,AAAAATTTAAAAA,25nm,STD", contents)
+
+    def test_write_idt_plate_excel_file_full_plates(self) -> None:
+        """There should be no empty plate after the last one if the strands exactly fill the plates."""
+        for plate_type, num_strands, expected in [
+            (sc.PlateType.wells96, 95, [95]),
+            (sc.PlateType.wells96, 96, [96]),
+            (sc.PlateType.wells96, 97, [73, 24]),
+            (sc.PlateType.wells96, 192, [96, 96]),
+            (sc.PlateType.wells384, 384, [384]),
+        ]:
+            with self.subTest(num_strands=num_strands), tempfile.TemporaryDirectory() as directory:
+                strands = [
+                    sc.Strand([sc.Domain(0, True, 2 * i, 2 * i + 2)], dna_sequence="AC", name=f"s{i}")
+                    for i in range(num_strands)
+                ]
+                design = sc.Design(helices=[sc.Helix(max_offset=2 * num_strands)], grid=sc.square, strands=strands)
+                design.write_idt_plate_excel_file(
+                    directory=directory,
+                    filename="plates.xlsx",
+                    only_strands_with_vendor_fields=False,
+                    plate_type=plate_type,
+                )
+                with open(os.path.join(directory, "plates.xlsx"), "rb") as file:
+                    book = openpyxl.load_workbook(file)
+                    self.assertEqual(expected, [sheet.max_row - 1 for sheet in book.worksheets])
 
 
 class TestWriteIdtPlateExcelFilePlateNames(unittest.TestCase):
@@ -2637,6 +2689,53 @@ class TestDesignFromJson(unittest.TestCase):
         helices = [h0, h0_2]
         with self.assertRaises(sc.IllegalDesignError):
             self.design_pre_json = sc.Design(helices=helices, strands=[], grid=sc.square)
+
+    def test_helices_view_order_without_idx(self) -> None:
+        design = sc.Design(
+            helices=[sc.Helix(max_offset=8) for _ in range(3)], grid=sc.square, helices_view_order=[2, 0, 1]
+        )
+        json_str = design.to_json()
+        self.assertNotIn('"idx"', json_str)
+        read = sc.Design.from_scadnano_json_str(json_str)
+        self.assertEqual([2, 0, 1], read.groups[sc.default_group_name].helices_view_order)
+
+    def test_missing_min_offset(self) -> None:
+        """If min_offset is missing, it is where the first domain starts if that is negative, and otherwise 0."""
+        for start, major_tick_start, expected in [(-8, None, (-8, -8)), (-8, -3, (-8, -3)), (3, None, (0, 0))]:
+            with self.subTest(start=start, major_tick_start=major_tick_start):
+                helix: dict = {"max_offset": 8, "grid_position": [0, 0]}
+                if major_tick_start is not None:
+                    helix["major_tick_start"] = major_tick_start
+                domain = {"helix": 0, "forward": True, "start": start, "end": 8}
+                design = sc.Design.from_scadnano_json_map(
+                    {"grid": "square", "helices": [helix], "strands": [{"color": "#f74308", "domains": [domain]}]}
+                )
+                self.assertEqual(expected, (design.helices[0].min_offset, design.helices[0].major_tick_start))
+
+    def test_missing_min_offset_still_checks_major_ticks(self) -> None:
+        with self.assertRaises(sc.IllegalDesignError):
+            sc.Design.from_scadnano_json_map(
+                {
+                    "grid": "square",
+                    "helices": [{"max_offset": 8, "grid_position": [0, 0], "major_ticks": [0, 9]}],
+                    "strands": [],
+                }
+            )
+
+    def test_grid_missing_before_version_0_7(self) -> None:
+        def read(version: str, **kwargs) -> sc.Design:
+            return sc.Design.from_scadnano_json_map(
+                {"version": version, "helices": [{"max_offset": 16, **kwargs}], "strands": []}
+            )
+
+        for version in ("0.6.7", "0.0.1"):
+            design = read(version, grid_position=[2, 3])
+            self.assertEqual(sc.square, design.grid)
+            self.assertEqual((2, 3), design.helices[0].grid_position)
+        self.assertEqual(sc.Grid.none, read("0.6.7", position={"x": 0, "y": 0, "z": 0}).grid)
+        for version in ("0.7.0", "0.10.0", "1.0.1"):
+            with self.assertRaises(sc.IllegalDesignError):
+                read(version, grid_position=[2, 3])
 
 
 class TestStrandReversePolarity(unittest.TestCase):
@@ -8591,6 +8690,47 @@ class TestOxviewExport(unittest.TestCase):
 
         self.assertEqual(oxv, oxv2)
 
+    def test_black_strand(self) -> None:
+        """oxView takes color 0 to mean that there is no color."""
+        design = sc.Design(helices=[sc.Helix(max_offset=16)], grid=sc.square)
+        design.draw_strand(0, 0).to(8).with_color(sc.Color(0, 0, 0))
+        design.draw_strand(0, 8).to(16).with_color(sc.Color(255, 0, 0))
+        strands = design.to_oxview_json()["systems"][0]["strands"]
+        self.assertEqual([1, 0xFF0000], [strand["monomers"][0]["color"] for strand in strands])
+
+    def _check_pairs(self, forward: list, reverse: list, expected: list) -> None:
+        """`forward` and `reverse` are the deletions and insertions of the two strands."""
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).move(10).with_deletions(forward[0]).with_insertions(forward[1])
+        design.draw_strand(0, 10).move(-10).with_deletions(reverse[0]).with_insertions(reverse[1])
+        strand1, strand2 = design.to_oxview_json()["systems"][0]["strands"]
+        start2 = strand2["end5"]
+        pairs = [(i, nuc["bp"] - start2) for i, nuc in enumerate(strand1["monomers"]) if "bp" in nuc]
+        self.assertEqual(expected, pairs)
+        pairs2 = [(nuc["bp"], i) for i, nuc in enumerate(strand2["monomers"]) if "bp" in nuc]
+        self.assertEqual(expected, sorted(pairs2))
+
+    def test_bp_deletion_or_insertion_on_both_strands(self) -> None:
+        for offset in range(10):
+            with self.subTest(offset=offset):
+                self._check_pairs([[offset], []], [[offset], []], [(i, 8 - i) for i in range(9)])
+                insertions = [(offset, 2)]
+                self._check_pairs([[], insertions], [[], insertions], [(i, 11 - i) for i in range(12)])
+
+    def test_bp_deletion_or_insertion_on_one_strand(self) -> None:
+        for offset in range(10):
+            with self.subTest(offset=offset):
+                left = [(i, 9 - i) for i in range(offset)]
+                # the base across from a deletion has no pair
+                self._check_pairs([[offset], []], [[], []], left + [(i - 1, 9 - i) for i in range(offset + 1, 10)])
+                # the bases of the insertion, which are left of the base at the offset, have no pairs
+                self._check_pairs([[], [(offset, 2)]], [[], []], left + [(i + 2, 9 - i) for i in range(offset, 10)])
+                left = [(i, 11 - i) for i in range(offset)]
+                self._check_pairs([[], []], [[], [(offset, 2)]], left + [(i, 9 - i) for i in range(offset, 10)])
+
+    def test_bp_everything_deleted(self) -> None:
+        self._check_pairs([list(range(5)), []], [list(range(5, 10)), []], [])
+
 
 class TestOxdnaExport(unittest.TestCase):
     def setUp(self) -> None:
@@ -9383,6 +9523,36 @@ class TestOxdnaExport(unittest.TestCase):
 
             with open(tmpdir + "/oxdna-Export with spaces in name.dat") as f:
                 self.assertEqual(dat, f.read())
+
+    def test_unknown_bases(self) -> None:
+        """Unknown bases of partly assigned sequences are written as T, as for strands without a sequence."""
+        design = sc.Design(helices=[sc.Helix(max_offset=20) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 0).extension_5p(2).move(4).loopout(1, 2).move(-4).extension_3p(2).with_sequence(
+            "?AA?GT?CGG?AC?", assign_complement=False
+        )
+        _, top = design.to_oxdna_format()
+        self.assertEqual("TAATGTTCGGTACT", "".join(line.split()[1] for line in top.strip().split("\n")[1:]))
+        self.assertEqual("?AA?GT?CGG?AC?", design.strands[0].dna_sequence)
+
+    def test_helix_without_max_offset(self) -> None:
+        """One helix has no domains, and the others get theirs after the design is created."""
+        design = sc.Design(helices=[sc.Helix() for _ in range(3)], grid=sc.square)
+        design.draw_strand(0, 0).move(8).cross(1).move(-8)
+        self.assertIsNone(design.helices[0].max_offset)
+        self.assertIsNone(design.helices[2].max_offset)
+        _, top = design.to_oxdna_format()
+        self.assertEqual("16 1", top.split("\n")[0])
+        self.assertEqual(16, len(design.to_oxview_json()["systems"][0]["strands"][0]["monomers"]))
+
+    def test_a3_points_from_3p_to_5p(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=32) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 0).extension_5p(3).move(8).loopout(1, 4).move(-8).extension_3p(3)
+        nucleotides = _convert_design_to_oxdna_system(design).strands[0].nucleotides
+        # leave out the bases next to a turn of the strand
+        for i in [0, 1, *range(3, 10), 11, 12, 13, *range(15, 22), 23, 24]:
+            with self.subTest(i=i):
+                step = (nucleotides[i + 1].center - nucleotides[i].center).normalize()
+                self.assertAlmostEqual(-1, step.dot(nucleotides[i].n), places=5)
 
 
 class TestPlateMaps(unittest.TestCase):

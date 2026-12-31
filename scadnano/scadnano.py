@@ -1698,6 +1698,9 @@ class Helix(_JSONSerializable):
             raise IllegalDesignError(
                 "exactly one of grid_position or position must be specified, but both are specified"
             )
+        self._check_major_ticks_in_range()
+
+    def _check_major_ticks_in_range(self) -> None:
         if self.major_ticks is not None and self.max_offset is not None and self.min_offset is not None:
             for major_tick in self.major_ticks:
                 if major_tick > self.max_offset - self.min_offset:
@@ -1779,7 +1782,7 @@ class Helix(_JSONSerializable):
         major_ticks = json_map.get(major_ticks_key)
         major_tick_start = json_map.get(major_tick_start_key)
         major_tick_periodic_distances = json_map.get(major_tick_periodic_distances_key)
-        min_offset = optional_field(0, json_map, min_offset_key)
+        min_offset = json_map.get(min_offset_key)  # if None, set by Design from the domains on this helix
         max_offset = json_map.get(max_offset_key)
         idx = json_map.get(idx_on_helix_key, -1)
 
@@ -2600,6 +2603,25 @@ class Domain(_JSONSerializable):
 
         # correct for existence of previous Domains on this Strand
         return domain_str_idx + self.get_seq_start_idx()
+
+    def _dna_idxs_by_offset(self) -> dict[int, list[int]]:
+        """Maps each offset without a deletion to the indices of its bases in the parent :any:`Strand`'s DNA sequence.
+
+        An offset with an insertion has several. The first is the base at the offset itself, followed by those of the
+        insertion from right to left (as exported to oxDNA), so that lists of two paired domains correspond."""
+        deletions = set(self.deletions)
+        insertions = dict(self.insertions)
+        idxs_by_offset: dict[int, list[int]] = {}
+        idx = self.get_seq_start_idx()
+        offsets = range(self.start, self.end) if self.forward else range(self.end - 1, self.start - 1, -1)
+        for offset in offsets:
+            if offset in deletions:
+                continue
+            num_bases = 1 + insertions.get(offset, 0)
+            idxs = list(range(idx, idx + num_bases))
+            idxs_by_offset[offset] = idxs[::-1] if self.forward else idxs
+            idx += num_bases
+        return idxs_by_offset
 
     def _net_ins_del_length_increase_from_5p_to(self, offset_edge: int, offset_closer_to_5p: bool) -> int:
         """Net number of insertions from 5'/3' end to offset_edge,
@@ -6124,6 +6146,22 @@ class Design(_JSONSerializable):
         return num_groups_used
 
     @staticmethod
+    def _grid_from_json(json_map: dict) -> Grid:
+        """Returns the grid field of the design. If it is missing, this is :any:`Grid.none`, except in files from
+        before version 0.7.0, which left it out if it was :any:`Grid.square`."""
+        default_grid = Grid.none
+        if groups_key not in json_map and Design._version_is_before_0_7(json_map.get(version_key)):
+            if any(grid_position_key in helix_json for helix_json in json_map[helices_key]):
+                default_grid = Grid.square
+        grid: Grid = optional_field(default_grid, json_map, grid_key, transformer=Grid)
+        return grid
+
+    @staticmethod
+    def _version_is_before_0_7(version: Any) -> bool:
+        match = re.match(r"(\d+)\.(\d+)", version) if isinstance(version, str) else None
+        return match is not None and (int(match.group(1)), int(match.group(2))) < (0, 7)
+
+    @staticmethod
     def _helices_from_json(
         json_map: dict,
     ) -> tuple[
@@ -6153,7 +6191,7 @@ class Design(_JSONSerializable):
         multiple_groups_used = Design._num_helix_groups(json_map) > 1
         single_group_used = not multiple_groups_used
         using_groups = groups_key in json_map
-        grid: Grid = optional_field(Grid.none, json_map, grid_key, transformer=Grid)
+        grid = Design._grid_from_json(json_map)
         grid_is_none = grid == Grid.none
 
         idx_default = 0
@@ -6234,7 +6272,7 @@ class Design(_JSONSerializable):
         the grid field is no longer valid.
         """
         groups = None
-        grid: Grid = optional_field(Grid.none, json_map, grid_key, transformer=Grid)
+        grid = Design._grid_from_json(json_map)
 
         # Get helix groups provided from json_map
         if groups_key in json_map:
@@ -6325,7 +6363,8 @@ class Design(_JSONSerializable):
         # view order of helices
         helices_view_order = json_map.get(helices_view_order_key)
         if helices_view_order is not None:
-            helix_idxs = [helix.idx for helix in helices]
+            # helices without idx in the file still have idx -1 here; their idx is their position in the list
+            helix_idxs = [i if helix.idx < 0 else helix.idx for i, helix in enumerate(helices)]
             if len(helices_view_order) != num_helices:
                 raise IllegalDesignError(
                     f"length of helices ({num_helices}) does not match "
@@ -6628,23 +6667,29 @@ class Design(_JSONSerializable):
 
     @staticmethod
     def _cadnano_v2_import_find_strand_color(
-        vstrands: VStrands, strand_type: str, strand_5_end_base: int, strand_5_end_helix: int
+        vstrands: VStrands,
+        strand_type: str,
+        strand_5_end_base: int,
+        strand_5_end_helix: int,
+        domains: list[Domain],
+        is_circular: bool,
     ) -> Color:
         """Routine that finds the color of a cadnano v2 strand."""
-        color: Color = default_cadnano_strand_color
+        # older versions of cadnano do not write scaf_colors
+        colors_key = "scaf_colors" if strand_type == "scaf" else "stap_colors"
 
-        if strand_type == "scaf":
-            return default_scaffold_color
-
-        if strand_type == "stap":
-            base_id: int
-            stap_color: int
-
-            for base_id, stap_color in vstrands[strand_5_end_helix]["stap_colors"]:
+        if is_circular:
+            # A circular strand has no 5' end, so its color can be at any of its bases.
+            for domain in domains:
+                for base_id, color in vstrands[domain.helix].get(colors_key, []):
+                    if domain.start <= base_id < domain.end:
+                        return Color.from_cadnano_v2_int_hex(color)
+        else:
+            for base_id, color in vstrands[strand_5_end_helix].get(colors_key, []):
                 if base_id == strand_5_end_base:
-                    color = Color.from_cadnano_v2_int_hex(stap_color)
-                    break
-        return color
+                    return Color.from_cadnano_v2_int_hex(color)
+
+        return default_scaffold_color if strand_type == "scaf" else default_cadnano_strand_color
 
     @staticmethod
     def _cadnano_v2_import_extract_deletions(skip_table: dict[int, Any], start: int, end: int) -> list[int]:
@@ -6779,15 +6824,15 @@ class Design(_JSONSerializable):
             vstrands, strand_type, helix_num, base_id, id_from, base_from
         )
 
-        strand_color = Design._cadnano_v2_import_find_strand_color(
-            vstrands, strand_type, strand_5_end_base, strand_5_end_helix
-        )
         domains: list[Domain] = Design._cadnano_v2_import_explore_domains(
             vstrands, seen, strand_type, strand_5_end_base, strand_5_end_helix
         )
         # merge first and last domain if circular
         if is_circular:
             Design._cadnano_v2_import_circular_strands_merge_first_last_domains(domains)
+        strand_color = Design._cadnano_v2_import_find_strand_color(
+            vstrands, strand_type, strand_5_end_base, strand_5_end_helix, domains, is_circular
+        )
         domains_loopouts = cast(
             list[Domain | Loopout | Extension],  # noqa
             domains,
@@ -7221,7 +7266,7 @@ class Design(_JSONSerializable):
                     )
 
     @staticmethod
-    def _cadnano_v2_color_of_stap(color: Color, domain: Domain) -> list[int]:
+    def _cadnano_v2_color_of_domain(color: Color, domain: Domain) -> list[int]:
         base_id = domain.start if domain.forward else domain.end - 1
         cadnano_color = color.to_cadnano_v2_int_hex()
         return [base_id, cadnano_color]
@@ -7241,7 +7286,10 @@ class Design(_JSONSerializable):
 
             if strand_type == "stap":
                 color = strand.color if strand.color is not None else Color(0, 0, 0)
-                which_helix["stap_colors"].append(self._cadnano_v2_color_of_stap(color, domain))
+                which_helix["stap_colors"].append(self._cadnano_v2_color_of_domain(color, domain))
+            elif strand.color is not None and strand.color != default_scaffold_color:
+                # Only cadnano 2.4.11 and later have scaf_colors, and there it is optional.
+                which_helix.setdefault("scaf_colors", []).append(self._cadnano_v2_color_of_domain(strand.color, domain))
 
             self._cadnano_v2_place_strand_segment(which_helix, domain, strand_type)
 
@@ -7472,6 +7520,9 @@ class Design(_JSONSerializable):
         """update = whether to overwrite existing Helix.max_offset and Helix.min_offset.
         Don't do this when Design is first created, but do it later when updating."""
         for helix in self.helices.values():
+            # Helix.__post_init__ skips this check if min_offset is not known yet
+            check_major_ticks = helix.min_offset is None and helix.max_offset is not None
+
             if update or helix.max_offset is None:
                 max_offset = None if len(helix.domains) == 0 else helix.domains[0].end
                 for domain in helix.domains:
@@ -7485,6 +7536,12 @@ class Design(_JSONSerializable):
                 if min_offset is None or min_offset > 0:
                     min_offset = 0
                 helix.min_offset = min_offset
+
+            if helix.major_tick_start is None:
+                helix.major_tick_start = helix.min_offset
+
+            if check_major_ticks:
+                helix._check_major_ticks_in_range()
 
     def strands_starting_on_helix(self, helix: int) -> list[Strand]:
         """Return list of :any:`Strand`'s that begin (have their 5' end)
@@ -8609,6 +8666,9 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             else:
                 plate_coord.advance()
 
+            if num_strands_remaining == 0:
+                break  # don't add an empty plate if the last strand is in the last well of its plate
+
             if plate_idx != plate_coord.plate():
                 workbook.save(filename_plate)
                 plate_idx = plate_coord.plate()
@@ -8697,7 +8757,8 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                 "monomers": oxvnucs,
             }
             if use_strand_colors and (sc_strand.color is not None):
-                scolor = sc_strand.color.to_cadnano_v2_int_hex()
+                # oxView takes 0 (black) to mean that there is no color, so use the nearest color instead
+                scolor = max(1, sc_strand.color.to_cadnano_v2_int_hex())
             else:
                 scolor = None
 
@@ -8722,6 +8783,9 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                 oxvnucs.append(oxvnuc)
             oxview_strands.append(oxvstrand)
 
+        dna_idxs = {
+            id(domain): domain._dna_idxs_by_offset() for strand in self.strands for domain in strand.bound_domains()
+        }
         for si1, (sc_strand1, oxv_strand1) in enumerate(zip(self.strands, oxview_strands)):
             for si2, sc_strand2 in enumerate(self.strands):
                 if not sc_strand1.overlaps(sc_strand2):
@@ -8736,23 +8800,21 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                             continue
                         if not domain1.overlaps(domain2):
                             continue
+                        # Pair the bases offset by offset, since deletions and insertions can be on only one
+                        # of the domains. An offset with a deletion on either domain has no pair.
                         overlap_left, overlap_right = domain1.compute_overlap(domain2)
-                        s1_left = domain1.domain_offset_to_strand_dna_idx(overlap_left, False)
-                        s1_right = domain1.domain_offset_to_strand_dna_idx(overlap_right, False)
-                        s2_left = domain2.domain_offset_to_strand_dna_idx(overlap_left, False)
-                        s2_right = domain2.domain_offset_to_strand_dna_idx(overlap_right, False)
-                        if domain1.forward:
-                            d1range = range(s1_left, s1_right)
-                            d2range = range(s2_left, s2_right, -1)
-                        else:
-                            d1range = range(s1_right + 1, s1_left + 1)
-                            d2range = range(s2_right - 1, s2_left - 1, -1)
-                        assert len(d1range) == len(d2range)
+                        d1_idxs = dna_idxs[id(domain1)]
+                        d2_idxs = dna_idxs[id(domain2)]
+                        pairs = [
+                            pair
+                            for offset in range(overlap_left, overlap_right)
+                            for pair in zip(d1_idxs.get(offset, []), d2_idxs.get(offset, []))
+                        ]
 
                         # Check for mismatches, and do not add a pair if the bases are *known*
                         # to mismatch.  (FIXME: this must be changed if scadnano later supports
                         # degenerate base codes.)
-                        for d1, d2 in zip(d1range, d2range):
+                        for d1, d2 in pairs:
                             if (
                                 (sc_strand1.dna_sequence is not None)
                                 and (sc_strand2.dna_sequence is not None)
@@ -10556,10 +10618,11 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
     # each entry is the number of insertions - deletions since the start of a given helix
     mod_map = {}
     for idx, helix in design.helices.items():
-        if helix.max_offset is not None:
-            mod_map[idx] = [0] * (helix.max_offset - helix.min_offset)
-        else:
-            raise AssertionError("helix.max_offset should be non-None")
+        # max_offset can be None if domains were added after creating the design, or if the helix has none
+        max_offset = helix.max_offset
+        if max_offset is None:
+            max_offset = max((domain.end for domain in helix.domains), default=helix.min_offset)
+        mod_map[idx] = [0] * (max_offset - helix.min_offset)
 
     # insert each insertion / deletion as a postive / negative number
     for strand in design.strands:
@@ -10572,13 +10635,10 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                     mod_map[domain.helix][deletion - helix.min_offset] = -1
 
     # propagate the modifier so it stays consistent accross domains
-    for idx, helix in design.helices.items():
-        if helix.max_offset is not None:
-            # mod_map[idx] is indexed by offset relative to helix.min_offset
-            for i in range(1, helix.max_offset - helix.min_offset):
-                mod_map[idx][i] += mod_map[idx][i - 1]
-        else:
-            raise AssertionError("helix.max_offset should be non-None")
+    for mods in mod_map.values():
+        # mods is indexed by offset relative to helix.min_offset
+        for i in range(1, len(mods)):
+            mods[i] += mods[i - 1]
 
     # for efficiency just calculate each helix's vector once
     helix_vectors = {idx: _oxdna_get_helix_vectors(design, helix) for idx, helix in design.helices.items()}
@@ -10590,6 +10650,7 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
             seq = domain.dna_sequence
             if seq is None:
                 seq = "T" * domain.dna_length()
+            seq = seq.replace(DNA_base_wildcard, "T")
 
             # handle normal domains
             if isinstance(domain, Domain):
@@ -10699,7 +10760,8 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                 for loopout_idx in range(strand_length):
                     pos = prev_nuc.center + forward * ((loopout_idx + 1) / (strand_length + 1))
                     old_nuc = dstrand.nucleotides[loopout_idx]
-                    new_nuc = _OxdnaNucleotide(pos, normal.normalize(), forward.normalize(), old_nuc.base)
+                    # note oxDNA n vector points 3' to 5', opposite of forward here
+                    new_nuc = _OxdnaNucleotide(pos, normal.normalize(), -forward.normalize(), old_nuc.base)
                     dstrand.nucleotides[loopout_idx] = new_nuc
 
             sstrand = sstrand.join(dstrand)
@@ -10752,10 +10814,12 @@ def _compute_extension_nucleotides(
     seq = ext.dna_sequence
     if seq is None:
         seq = "T" * ext.dna_length()
+    seq = seq.replace(DNA_base_wildcard, "T")
     if is_5p:
         seq = seq[::-1]
 
-    new_forw = norm
+    # oxDNA n vector points 3' to 5', i.e., toward the domain for a 3' extension and away from it for a 5' extension
+    new_forw = norm if is_5p else -norm
     new_norm = forw
     nucs = []
     for base in seq:
