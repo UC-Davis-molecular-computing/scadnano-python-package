@@ -219,21 +219,27 @@ So the steps for committing to the main branch are:
 
 2. Bump the version number on `dev`. This is **required** before every merge into `main`; the release
    workflow fails if the version was not bumped. We follow [semantic versioning](https://semver.org/):
-   a string of the form `"MAJOR.MINOR.PATCH"`, e.g., `"0.9.3"`. Bump PATCH for bug fixes only, and
-   MINOR for backwards-compatible feature additions.
-    - For the web interface repo scadnano, this is located at the top of the file https://github.com/UC-Davis-molecular-computing/scadnano/blob/main/lib/src/constants.dart
-    - For the Python library repo scadnano-python-package, there is a single source of truth: the
-      `version` field under `[project]` in [pyproject.toml](pyproject.toml)
-      (as `version = "0.9.3"` or something similar). That is the only place to edit.
+   a string of the form `"MAJOR.MINOR.PATCH"`, e.g., `"1.2.3"`. Since other packages may depend on this one,
+   choose the new version by the most significant change since the last release:
+    - **MAJOR** for any breaking change, i.e., a change that could make existing code that uses the documented
+      API fail or give different results: removing or renaming something, changing a default or what a
+      method returns, or raising an exception where there was none.
+    - **MINOR** for backwards-compatible new features, or for deprecating something.
+    - **PATCH** for backwards-compatible bug fixes only. If a bug fix changes results that existing code may
+      reasonably rely on, treat it as a breaking change.
 
-      Everything else derives from it. `scadnano.__version__` — which is what stamps the version
-      into every `.sc` file the library writes — is read at import time from the installed
-      distribution's metadata via `importlib.metadata`, and the release workflow parses
-      `pyproject.toml` directly. One consequence worth knowing: after bumping the version, run
-      `pip install -e .` again before running any script whose output you care about, or the
-      metadata (and therefore the version written into `.sc` files) will still be the old one.
+    There is a single source of truth for the version: the
+    `version` field under `[project]` in [pyproject.toml](pyproject.toml)
+    (as `version = "1.2.3"` or something similar). That is the only place to edit.
 
-    The PATCH version numbers are not always synced between the two repos, but, they should stay synced on MAJOR and MINOR versions. **Note:** right now this isn't quite true since MINOR versions deal with backwards-compatible feature additions, and some features are supported on one but not the other; e.g., modifications can be made in the Python package but not the web interface, and calculating helix rolls/positions from crossovers can be done in the web interface but not the Python package. But post-version-1.0.0, the major and minor versions of the  should be enforced.
+    Everything else derives from it. `scadnano.__version__` — which is what stamps the version
+    into every `.sc` file the library writes — is read at import time from the installed
+    distribution's metadata via `importlib.metadata`, and the release workflow parses
+    `pyproject.toml` directly. One consequence worth knowing: after bumping the version, run
+    `pip install -e .` again before running any script whose output you care about, or the
+    metadata (and therefore the version written into `.sc` files) will still be the old one.
+
+    The version numbers of this package and of the [web interface](https://github.com/UC-Davis-molecular-computing/scadnano) are independent of each other. The web interface does not follow semantic versioning, and has its own release process, described in its CONTRIBUTING document.
 
 3. Ensure all unit tests pass.
 
