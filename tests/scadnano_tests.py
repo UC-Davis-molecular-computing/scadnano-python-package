@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import os
 import pathlib
@@ -932,6 +933,190 @@ class TestModifications(unittest.TestCase):
         self.assertDictEqual({"1": "/iBiodT/", "2": "/iBiodT/"}, strand53_i_mods_int_json)
 
 
+class TestSetStartEndPreservesDNA(unittest.TestCase):
+    """
+    Tests that changing the start or end of a domain keeps the DNA and internal modifications of the
+    rest of the strand at their offsets (issue #371).
+    """
+
+    @staticmethod
+    def design(forward: bool, sequence: str | None = "ACGTTGCA") -> sc.Design:
+        # domain from 4 to 12
+        design = sc.Design(helices=[sc.Helix(max_offset=30) for _ in range(3)], grid=sc.square)
+        builder = design.draw_strand(0, 4 if forward else 12).move(8 if forward else -8)
+        if sequence is not None:
+            builder.with_sequence(sequence)
+        return design
+
+    def check(self, design: sc.Design, expected: str) -> None:
+        strand = design.strands[0]
+        self.assertEqual(expected, strand.dna_sequence)
+        self.assertEqual(len(expected), strand.dna_length())
+        sc.Design.from_scadnano_json_str(design.to_json())
+
+    def test_no_insertions_or_deletions(self) -> None:
+        for forward, method, offset, expected in [
+            (True, "set_end", 10, "ACGTTG"),
+            (True, "set_end", 14, "ACGTTGCA??"),
+            (True, "set_start", 6, "GTTGCA"),
+            (True, "set_start", 2, "??ACGTTGCA"),
+            (False, "set_end", 10, "GTTGCA"),
+            (False, "set_end", 14, "??ACGTTGCA"),
+            (False, "set_start", 6, "ACGTTG"),
+            (False, "set_start", 2, "ACGTTGCA??"),
+        ]:
+            with self.subTest(forward=forward, method=method, offset=offset):
+                design = self.design(forward)
+                getattr(design, method)(design.strands[0].domains[0], offset)
+                self.check(design, expected)
+
+    def test_insertions_and_deletions(self) -> None:
+        # offset:              4 5   6 7 8 9 10  11
+        # forward, 5' to 3':   A CGT - T G C AAC G
+        for forward in [True, False]:
+            with self.subTest(forward=forward):
+                sequence = "ACGTTGCAACG" if forward else "GCAACGTTGCA"
+                design = self.design(forward, None)
+                domain = design.strands[0].bound_domains()[0]
+                domain.deletions = [6]
+                domain.insertions = [(5, 2), (10, 2)]
+                design.strands[0].set_dna_sequence(sequence)
+                design.set_end(domain, 10)
+                self.assertEqual(([6], [(5, 2)]), (domain.deletions, domain.insertions))
+                self.check(design, "ACGTTGC" if forward else "CGTTGCA")
+                design.set_start(domain, 7)
+                self.assertEqual(([], []), (domain.deletions, domain.insertions))
+                self.check(design, "TGC" if forward else "CGT")
+
+    def test_without_dna_removes_insertions_and_deletions_outside(self) -> None:
+        design = self.design(True, None)
+        domain = design.strands[0].bound_domains()[0]
+        domain.deletions = [5, 10]
+        domain.insertions = [(6, 1), (11, 2)]
+        design.set_end(domain, 9)
+        self.assertEqual(([5], [(6, 1)]), (domain.deletions, domain.insertions))
+        self.assertEqual(5, domain.dna_length())
+        self.assertIsNone(design.strands[0].dna_sequence)
+        design.to_oxdna_format()
+
+    def test_internal_modifications(self) -> None:
+        mods = [sc.ModificationInternal(display_text=text, vendor_code=f"/i{text}/") for text in "ABCD"]
+        design = sc.Design(helices=[sc.Helix(max_offset=30) for _ in range(3)], grid=sc.square)
+        design.draw_strand(0, 4).move(8).cross(1).move(-8).cross(2).move(8).with_sequence("ACGTTGCA" * 3)
+        strand = design.strands[0]
+        for idx, mod in zip([1, 9, 14, 20], mods):
+            strand.set_modification_internal(idx, mod)
+        # reverse domain on helix 1, whose bases have indices 8 to 15 at offsets 11 to 4
+        domain = strand.bound_domains()[1]
+        design.set_end(domain, 10)  # removes indices 8 and 9
+        self.assertEqual({1: mods[0], 12: mods[2], 18: mods[3]}, strand.modifications_int)
+        self.check(design, "ACGTTGCA" + "GTTGCA" + "ACGTTGCA")
+        design.set_start(domain, 1)  # adds 3 bases at the 3' end of the domain
+        self.assertEqual({1: mods[0], 12: mods[2], 21: mods[3]}, strand.modifications_int)
+        self.check(design, "ACGTTGCA" + "GTTGCA???" + "ACGTTGCA")
+
+    def test_domain_methods_and_update_to(self) -> None:
+        design = self.design(True)
+        design.strands[0].bound_domains()[0].set_end(9)
+        self.check(design, "ACGTT")
+
+        design = sc.Design(helices=[sc.Helix(max_offset=30)], grid=sc.square)
+        design.draw_strand(0, 4).move(8).with_sequence("ACGTTGCA").update_to(14)
+        self.check(design, "ACGTTGCA??")
+
+        domain = sc.Domain(helix=0, forward=True, start=0, end=8, deletions=[2, 6])  # not in a strand
+        domain.set_end(5)
+        self.assertEqual((0, 5, [2]), (domain.start, domain.end, domain.deletions))
+
+    def test_copy_of_domain_does_not_change_strand(self) -> None:
+        design = self.design(True)
+        strand = design.strands[0]
+        mod = sc.ModificationInternal(display_text="B", vendor_code="/iB/")
+        strand.set_modification_internal(6, mod)
+        domain = copy.copy(strand.bound_domains()[0])
+        domain.set_end(9)
+        domain.set_end(8)
+        self.assertEqual("ACGT", domain.dna_sequence)
+        self.assertEqual({6: mod}, strand.modifications_int)
+        self.check(design, "ACGTTGCA")
+
+    def test_illegal_end_leaves_domain_unchanged(self) -> None:
+        design = self.design(True)
+        domain = design.strands[0].bound_domains()[0]
+        with self.assertRaises(sc.StrandError):
+            design.set_end(domain, 4)
+        with self.assertRaises(sc.StrandError):
+            design.set_start(domain, 12)
+        with self.assertRaises(ValueError):
+            sc.Domain(helix=0, forward=True, start=0, end=8).set_end(0)
+        self.assertEqual((4, 12), (domain.start, domain.end))
+        self.check(design, "ACGTTGCA")
+
+
+class TestMoveStrandOffsets(unittest.TestCase):
+    def test_insertions_and_deletions_are_moved(self) -> None:
+        # issue #378
+        mod = sc.ModificationInternal(display_text="B", vendor_code="/iB/")
+        for delta in [5, 1, -4]:
+            with self.subTest(delta=delta):
+                design = sc.Design(helices=[sc.Helix(max_offset=40) for _ in range(2)], grid=sc.square)
+                builder = design.draw_strand(0, 4).move(8).with_deletions([6]).with_insertions([(8, 2)])
+                builder.cross(1).move(-8).with_deletions([11]).with_insertions([(4, 1)])
+                sequence = "ACGTTGCAA" + "CCGGTTAA"
+                strand = design.strands[0]
+                strand.set_dna_sequence(sequence)
+                strand.set_modification_internal(3, mod)
+                design.move_strand_offsets(delta)
+                self.assertListEqual(
+                    [
+                        (4 + delta, 12 + delta, [6 + delta], [(8 + delta, 2)]),
+                        (4 + delta, 12 + delta, [11 + delta], [(4 + delta, 1)]),
+                    ],
+                    [(d.start, d.end, d.deletions, d.insertions) for d in strand.bound_domains()],
+                )
+                self.assertEqual(sequence, strand.dna_sequence)
+                self.assertEqual({3: mod}, strand.modifications_int)
+
+    def test_export_after_moving_deletion_without_dna(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=40)], grid=sc.square)
+        design.draw_strand(0, 4).move(8).with_deletions([6])
+        design.move_strand_offsets(5)
+        design.to_oxdna_format()
+        design.to_oxview_format()
+
+
+def cadnano_v2_design(
+    strand_type: str,
+    path: list[tuple[int, int]],
+    circular: bool = False,
+    skips: Iterable[tuple[int, int]] = (),
+    loops: Iterable[tuple[int, int, int]] = (),
+) -> dict:
+    """
+    cadnano v2 design with two helices, and one strand that visits the given (helix, offset) pairs. `skips` are
+    pairs (helix, offset) and `loops` are triples (helix, offset, length)
+    """
+    num_bases = 32
+    vstrands: list[dict] = []
+    for num in range(2):
+        vstrand: dict = {"num": num, "row": num, "col": 0, "stap_colors": [], "scafLoop": [], "stapLoop": []}
+        for key in ["scaf", "stap"]:
+            vstrand[key] = [[-1, -1, -1, -1] for _ in range(num_bases)]
+        for key in ["skip", "loop"]:
+            vstrand[key] = [0] * num_bases
+        vstrands.append(vstrand)
+    for i, (helix, offset) in enumerate(path):
+        if i > 0 or circular:
+            vstrands[helix][strand_type][offset][:2] = path[i - 1]
+        if i < len(path) - 1 or circular:
+            vstrands[helix][strand_type][offset][2:] = path[(i + 1) % len(path)]
+    for helix, offset in skips:
+        vstrands[helix]["skip"][offset] = -1
+    for helix, offset, length in loops:
+        vstrands[helix]["loop"][offset] = length
+    return {"name": "test", "vstrands": vstrands}
+
+
 class TestImportCadnanoV2(unittest.TestCase):
     """
     Tests the import feature to cadnano v2 (see misc/cadnano-format-specs/v2.txt).
@@ -1043,6 +1228,69 @@ class TestImportCadnanoV2(unittest.TestCase):
         file_name = "test_paranemic_crossover"
         design = sc.Design.from_cadnano_v2(directory=self.input_path, filename=file_name + ".json")
         self.assertEqual(4, len(design.helices))
+
+    def check_strand(self, json_dict: dict, circular: bool, *expected_domains: sc.Domain) -> None:
+        design = sc.Design.from_cadnano_v2(json_dict=json_dict)
+        self.assertEqual(1, len(design.strands))
+        self.assertEqual(circular, design.strands[0].circular)
+        self.assertListEqual(list(expected_domains), design.strands[0].domains)
+
+    def test_insertions_deletions_at_both_ends_of_domains(self) -> None:
+        path = [(0, offset) for offset in range(4, 12)] + [(1, offset) for offset in range(11, 3, -1)]
+        self.check_strand(
+            cadnano_v2_design("scaf", path, skips=[(0, 4), (0, 11)], loops=[(1, 4, 2), (1, 11, 3)]),
+            False,
+            sc.Domain(0, True, 4, 12, deletions=[4, 11]),
+            sc.Domain(1, False, 4, 12, insertions=[(4, 2), (11, 3)]),
+        )
+
+    def test_insertions_deletions_in_circular_strands(self) -> None:
+        forward = [(1, offset) for offset in range(4, 12)]
+        reverse = [(0, offset) for offset in range(11, 3, -1)]
+        self.check_strand(
+            cadnano_v2_design(
+                "stap", reverse + forward, circular=True, skips=[(0, 4), (0, 8), (1, 8)], loops=[(0, 6, 1), (0, 11, 2)]
+            ),
+            True,
+            sc.Domain(0, False, 4, 12, deletions=[4, 8], insertions=[(6, 1), (11, 2)]),
+            sc.Domain(1, True, 4, 12, deletions=[8]),
+        )
+
+    def test_circular_strand_on_one_helix(self) -> None:
+        offsets = range(4, 12)
+        for forward in [True, False]:
+            with self.subTest(forward=forward):
+                path = [(0, offset) for offset in (offsets if forward else reversed(offsets))]
+                self.check_strand(
+                    cadnano_v2_design("scaf" if forward else "stap", path, circular=True, skips=[(0, 11)]),
+                    True,
+                    sc.Domain(0, forward, 4, 12, deletions=[11]),
+                )
+
+    def test_circular_strand_with_nonadjacent_domains_on_one_helix(self) -> None:
+        for forward in [True, False]:
+            with self.subTest(forward=forward):
+                left, right = list(range(4, 8)), list(range(12, 16))
+                offsets = left + right if forward else left[::-1] + right[::-1]
+                json_dict = cadnano_v2_design(
+                    "scaf" if forward else "stap", [(0, offset) for offset in offsets], circular=True
+                )
+                self.check_strand(json_dict, True, sc.Domain(0, forward, 4, 8), sc.Domain(0, forward, 12, 16))
+
+    def test_import_then_export_keeps_everything(self) -> None:
+        # includes files with paranemic crossovers (issue #308)
+        # and with insertions and deletions at ends of domains (issue #373)
+        for filename in sorted(os.listdir(self.input_path)):
+            with self.subTest(filename=filename):
+                with open(os.path.join(self.input_path, filename)) as file:
+                    expected = json.load(file)
+                design = sc.Design.from_cadnano_v2(json_dict=expected)
+                exported = design.to_cadnano_v2_serializable()
+                self.assertEqual(len(expected["vstrands"]), len(exported["vstrands"]))
+                for expected_helix, exported_helix in zip(expected["vstrands"], exported["vstrands"]):
+                    for key in ["num", "row", "col", "scaf", "stap", "skip", "loop"]:
+                        self.assertEqual(expected_helix[key], exported_helix[key])
+                self.assertEqual(design.to_json(), sc.Design.from_cadnano_v2(json_dict=exported).to_json())
 
     def test_2_stape_2_helix_origami_deletions_insertions(self) -> None:
         file_name = "test_2_stape_2_helix_origami_deletions_insertions"
@@ -2060,6 +2308,45 @@ class TestExportCadnanoV2(unittest.TestCase):
 
         output_design = sc.Design.from_cadnano_v2(json_dict=json.loads(output_json))
         self.assertEqual(4, len(output_design.helices))
+
+    def test_paranemic_crossover_both_directions(self) -> None:
+        # issue #308
+        for helix, start, move in [(1, 0, 8), (0, 8, -8)]:
+            for other_helix in [helix, helix + 2]:
+                with self.subTest(helix=helix, other_helix=other_helix):
+                    helices = [sc.Helix(max_offset=64, grid_position=(0, row)) for row in range(4)]
+                    design = sc.Design(helices=helices, grid=sc.square)
+                    design.draw_strand(helix, start + 16).move(move).cross(other_helix, start + 32).move(move)
+                    output_design = sc.Design.from_cadnano_v2(json_dict=json.loads(design.to_cadnano_v2_json()))
+                    self.assertEqual(1, len(output_design.strands))
+                    self.assertListEqual(design.strands[0].domains, output_design.strands[0].domains)
+
+    def test_crossover_to_same_helix_does_not_require_parity_of_grid_position(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=32, grid_position=(0, 1))], grid=sc.square)
+        design.draw_strand(0, 0).move(8).cross(0, 12).move(8).as_scaffold()
+        output_design = sc.Design.from_cadnano_v2(json_dict=json.loads(design.to_cadnano_v2_json()))
+        self.assertListEqual(design.strands[0].domains, output_design.strands[0].domains)
+
+    def test_paranemic_crossover_requires_parity_of_grid_position(self) -> None:
+        for grid_position_2, legal in [((0, 1), False), ((0, 2), True), ((1, 1), True), ((1, 2), False)]:
+            for circular in [False, True]:
+                with self.subTest(grid_position=grid_position_2, circular=circular):
+                    helices = [
+                        sc.Helix(idx=0, max_offset=32, grid_position=(0, 0)),
+                        sc.Helix(idx=2, max_offset=32, grid_position=grid_position_2),
+                    ]
+                    design = sc.Design(helices=helices, grid=sc.square)
+                    builder = design.draw_strand(2, 8).move(-8).cross(0, move=8).move(-8)
+                    if circular:
+                        builder.as_circular()
+                    if not legal:
+                        with self.assertRaisesRegex(ValueError, "paranemic"):
+                            design.to_cadnano_v2_json()
+                        continue
+                    output_design = sc.Design.from_cadnano_v2(json_dict=json.loads(design.to_cadnano_v2_json()))
+                    self.assertEqual(1, len(output_design.strands))
+                    self.assertEqual(circular, output_design.strands[0].circular)
+                    self.assertCountEqual(design.strands[0].domains, output_design.strands[0].domains)
 
     def test_parity_issue(self) -> None:
         """We do not design where the parity of the helix
@@ -4487,9 +4774,7 @@ class TestModificationsOnStrandEdits(unittest.TestCase):
         self.assertIsNone(strand_right.modification_5p)
         self.assertIsNone(strand_right.modification_3p)
         self.assertDictEqual({2: mod.cy5_int, 12: mod.fluorescein_int}, strand_right.modifications_int)
-        self.assert_mods_on_same_bases(
-            strand_right, {(1, False, 13): mod.cy5_int, (0, True, 12): mod.fluorescein_int}
-        )
+        self.assert_mods_on_same_bases(strand_right, {(1, False, 13): mod.cy5_int, (0, True, 12): mod.fluorescein_int})
 
     ##############################################################################
     # ligate
@@ -8324,9 +8609,7 @@ class TestOxdnaExport(unittest.TestCase):
         """The extension should point away from the helix at the base next to it."""
         for forward, is_5p in itertools.product([True, False], repeat=2):
             for insertion_length, deletion in [(0, False), (2, False), (0, True)]:
-                with self.subTest(
-                    forward=forward, is_5p=is_5p, insertion_length=insertion_length, deletion=deletion
-                ):
+                with self.subTest(forward=forward, is_5p=is_5p, insertion_length=insertion_length, deletion=deletion):
                     design = sc.Design(helices=[sc.Helix(min_offset=2, max_offset=20)], grid=sc.square)
                     # domain has offsets 4 to 11; extension is attached at offset 4 or 11
                     offset = 4 if forward == is_5p else 11
@@ -9591,7 +9874,8 @@ class TestInsertionDeletionPreservesDNA(unittest.TestCase):
         self.check(design, "ACGTGCA", "TGCACGT")
 
     def test_deletion_or_insertion_already_outside_of_domain(self) -> None:
-        for set_new_end in [lambda d, dom: d.set_end(dom, 6), lambda d, dom: d.set_start(dom, 4)]:
+        # setting start or end directly does not remove deletions and insertions
+        for set_new_end in [lambda _, dom: setattr(dom, "end", 6), lambda _, dom: setattr(dom, "start", 4)]:
             for outside in [{"deletions": [3, 6]}, {"insertions": [(3, 1), (6, 1)]}]:
                 design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
                 builder = design.draw_strand(0, 0).move(10)
