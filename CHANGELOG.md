@@ -5,6 +5,39 @@ This file is generated automatically from the project's
 by [changelog-from-release](https://github.com/rhysd/changelog-from-release).
 Do not edit it manually; edit the release notes instead.
 
+<a id="v1.0.1"></a>
+## [v1.0.1](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v1.0.1) - 2026-12-31
+
+Version 1.0.1 fixes bugs in cadnano v2 import and export, and in methods that move strands or their ends. Some of the fixes change results, so please read the first section if you use these methods. The file format is unchanged.
+
+## Behavior changes
+
+- `set_start` and `set_end` (of `Design` and `Domain`), and `StrandBuilder.update_to`: if the strand has a DNA sequence, the bases still in the domain now keep their offsets, DNA, and internal modifications, and new bases are `?`. Insertions and deletions outside of the new ends are removed, also if there is no DNA sequence ([#371](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/371)).
+  - If your code moves a whole domain by calling both `set_start` and `set_end` after assigning DNA, the result is different: the DNA used to move with the domain, and now it stays at its offsets.
+- `Design.from_cadnano_v2` now keeps insertions and deletions at the last offset of a domain, and those of a domain that is split when importing a circular strand. Designs with these get a different DNA length than before ([#373](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/373)).
+- Exporting to cadnano v2 now raises a `ValueError` for a paranemic crossover (between two domains in the same direction on different helices) if the index of one of the two helices does not have the same parity as the sum of its grid coordinates. cadnano takes the direction of strands from the grid position, so it could not represent this ([#308](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/308)).
+
+## Bug fixes
+
+- `Design.move_strand_offsets` now also moves insertions and deletions ([#378](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/378)).
+- Paranemic crossovers are now exported to cadnano v2 correctly. Previously the link back to the previous domain was at the wrong base, and often the file could not be imported again ([#308](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/308)).
+- Exporting a circular strand to cadnano v2 no longer fails or uses the wrong helix if the helix indices are not 0, 1, 2, ... ([#380](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/380)).
+- Importing a circular strand on one helix from cadnano v2 no longer fails if it is a single domain, and no longer merges its first and last domains if they are not adjacent ([#380](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/380)).
+
+## Commits
+
+- df3423c: Merge pull request [#389](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/389) from UC-Davis-molecular-computing/dev (David Doty)
+- d75e252: bump version to 1.0.1 (David Doty)
+- c143b65: Merge pull request [#380](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/380) from UC-Davis-molecular-computing/308-371-373-378-fix-cadnano-import-export-and-moving-domain-ends (David Doty)
+- e753eaf: fixes [#308](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/308), fixes [#371](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/371), fixes [#373](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/373), fixes [#378](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/378); fix cadnano v2 import and export, and keep DNA, insertions, and deletions consistent when moving domains (David Doty)
+- 4e7524f: Merge pull request [#370](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/370) from UC-Davis-molecular-computing/main (David Doty)
+- bc4681b: update CHANGELOG.md for release v1.0.0 (dave-doty)
+
+
+
+[Changes][v1.0.1]
+
+
 <a id="v1.0.0"></a>
 ## [v1.0.0](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v1.0.0) - 2026-12-30
 
@@ -1901,6 +1934,7 @@ See https://github.com/UC-Davis-molecular-computing/scadnano/blob/master/README.
 [Changes][v0.5.0]
 
 
+[v1.0.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v1.0.0...v1.0.1
 [v1.0.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.1...v1.0.0
 [v0.22.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.0...v0.22.1
 [v0.22.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.21.1...v0.22.0
