@@ -5700,6 +5700,17 @@ def _check_helices_view_order_and_return(helices_view_order: list[int] | None, h
     return helices_view_order
 
 
+def _default_grid_from_json(json_map: dict[str, Any]) -> Grid:
+    """Before scadnano 0.7.0, omitted ``grid`` meant ``Grid.square``."""
+    version = json_map.get(version_key)
+    if isinstance(version, str):
+        parts = version.split(".")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            if (int(parts[0]), int(parts[1])) < (0, 7):
+                return Grid.square
+    return Grid.none
+
+
 def _check_helices_grid_legal(grid: Grid, helices: Iterable[Helix]) -> None:
     for helix in helices:
         if grid == Grid.none and helix.grid_position is not None:
@@ -6153,7 +6164,8 @@ class Design(_JSONSerializable):
         multiple_groups_used = Design._num_helix_groups(json_map) > 1
         single_group_used = not multiple_groups_used
         using_groups = groups_key in json_map
-        grid: Grid = optional_field(Grid.none, json_map, grid_key, transformer=Grid)
+        default_grid = Grid.none if using_groups else _default_grid_from_json(json_map)
+        grid: Grid = optional_field(default_grid, json_map, grid_key, transformer=Grid)
         grid_is_none = grid == Grid.none
 
         idx_default = 0
@@ -6234,7 +6246,8 @@ class Design(_JSONSerializable):
         the grid field is no longer valid.
         """
         groups = None
-        grid: Grid = optional_field(Grid.none, json_map, grid_key, transformer=Grid)
+        default_grid = Grid.none if groups_key in json_map else _default_grid_from_json(json_map)
+        grid: Grid = optional_field(default_grid, json_map, grid_key, transformer=Grid)
 
         # Get helix groups provided from json_map
         if groups_key in json_map:

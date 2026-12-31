@@ -10702,6 +10702,22 @@ class TestHelixRollRelax(unittest.TestCase):
         exp_ave_angle = 30.0
         self.assertAlmostEqual(exp_ave_angle, act_ave_angle)
 
+    def test_pre_0_7_omitted_grid_defaults_to_square(self) -> None:
+        json_pre_0_7 = (
+            '{"version": "0.6.7", "helices": [{"max_offset": 16, "grid_position": [0, 0]}], '
+            '"strands": [{"color": "#f74308", "domains": [{"helix": 0, "forward": true, "start": 0, "end": 8}]}]}'
+        )
+        design = sc.Design.from_scadnano_json_str(json_pre_0_7)
+        self.assertEqual(sc.Grid.square, design.grid)
+        self.assertEqual((0, 0), design.helices[0].grid_position)
+
+        # Versions >= 0.7.0 without grid still default to Grid.none and reject grid_position.
+        json_0_7 = (
+            '{"version": "0.7.0", "helices": [{"max_offset": 16, "grid_position": [0, 0]}], "strands": []}'
+        )
+        with self.assertRaises(sc.IllegalDesignError):
+            sc.Design.from_scadnano_json_str(json_0_7)
+
 
 if __name__ == "__main__":
     unittest.main()
