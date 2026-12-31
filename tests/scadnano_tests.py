@@ -1420,6 +1420,37 @@ col major top-left domain start: ABCDEFLHJGIKMNOPQR
             except PermissionError:
                 print(f'could not remove file "{filename}" due to permission error')
 
+    def test_write_idt_plate_excel_file_exact_plate_counts(self) -> None:
+        strand_len = 10
+        cases = [
+            (sc.PlateType.wells96, 96, [("plate1", 96)]),
+            (sc.PlateType.wells96, 192, [("plate1", 96), ("plate2", 96)]),
+            (sc.PlateType.wells96, 97, [("plate1", 73), ("plate2", 24)]),
+            (sc.PlateType.wells384, 384, [("plate1", 384)]),
+            (sc.PlateType.wells384, 768, [("plate1", 384), ("plate2", 384)]),
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for plate_type, num_strands, expected in cases:
+                with self.subTest(plate_type=plate_type, num_strands=num_strands):
+                    filename = os.path.join(tmpdir, f"exact_{plate_type.num_wells_per_plate()}_{num_strands}.xlsx")
+                    design = sc.Design(
+                        helices=[sc.Helix(max_offset=num_strands * strand_len)],
+                        strands=[],
+                        grid=sc.square,
+                    )
+                    for strand_idx in range(num_strands):
+                        design.draw_strand(0, strand_len * strand_idx).move(strand_len).with_name(f"s{strand_idx}")
+                        design.strands[-1].set_dna_sequence("T" * strand_len)
+
+                    design.write_idt_plate_excel_file(filename=filename, plate_type=plate_type)
+
+                    book = openpyxl.load_workbook(filename=filename)
+                    try:
+                        actual = [(sheet.title, sheet.max_row - 1) for sheet in book.worksheets]
+                        self.assertEqual(expected, actual)
+                    finally:
+                        book.close()
+
     def test_export_dna_sequences_extension_5p(self) -> None:
         design = sc.Design(helices=[sc.Helix(max_offset=100)])
         design.draw_strand(0, 0).extension_5p(3).move(5).with_sequence("TTT" + "AAAAA").with_name("strand")

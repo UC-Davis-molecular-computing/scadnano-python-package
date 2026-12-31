@@ -8528,10 +8528,11 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                 plate_coord.advance()
 
             if plate_idx != plate_coord.plate():
-                workbook.save(filename_plate)
-                plate_idx = plate_coord.plate()
-                worksheet = self._add_new_excel_plate_sheet(f"plate{plate_idx}", workbook)
-                excel_row = 1
+                if num_strands_remaining > 0:
+                    workbook.save(filename_plate)
+                    plate_idx = plate_coord.plate()
+                    worksheet = self._add_new_excel_plate_sheet(f"plate{plate_idx}", workbook)
+                    excel_row = 1
             else:
                 excel_row += 1
 
