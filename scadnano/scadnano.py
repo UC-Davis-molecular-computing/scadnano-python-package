@@ -6325,7 +6325,7 @@ class Design(_JSONSerializable):
         # view order of helices
         helices_view_order = json_map.get(helices_view_order_key)
         if helices_view_order is not None:
-            helix_idxs = [helix.idx for helix in helices]
+            helix_idxs = [i if helix.idx < 0 else helix.idx for i, helix in enumerate(helices)]
             if len(helices_view_order) != num_helices:
                 raise IllegalDesignError(
                     f"length of helices ({num_helices}) does not match "

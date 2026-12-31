@@ -2463,6 +2463,17 @@ class TestDesignFromJson(unittest.TestCase):
         self.design_pre_json = sc.Design(strands=[st_l, st_r, scaf], grid=sc.square)
         self.design_pre_json.assign_dna(scaf, "A" * 36)
 
+    def test_from_json_helices_view_order_without_explicit_idx(self) -> None:
+        # Issue #393: helices without explicit `idx` default to 0, 1, ...
+        d = sc.Design(
+            helices=[sc.Helix(max_offset=8) for _ in range(2)],
+            grid=sc.square,
+            helices_view_order=[1, 0],
+        )
+        round_tripped = sc.Design.from_scadnano_json_str(d.to_json())
+        self.assertEqual(round_tripped.groups[sc.default_group_name].helices_view_order, [1, 0])
+        self.assertEqual(list(round_tripped.helices.keys()), [0, 1])
+
     def test_from_json__from_and_to_file_contents(self) -> None:
         json_str = self.design_pre_json.to_json()
         json_map = json.loads(json_str)
