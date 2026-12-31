@@ -8698,6 +8698,10 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             }
             if use_strand_colors and (sc_strand.color is not None):
                 scolor = sc_strand.color.to_cadnano_v2_int_hex()
+                if scolor == 0:
+                    # oxView treats 0 as no color (`if (elementData.color)`), so write 1 (#000001)
+                    # to keep black strands rendered in black.
+                    scolor = 1
             else:
                 scolor = None
 

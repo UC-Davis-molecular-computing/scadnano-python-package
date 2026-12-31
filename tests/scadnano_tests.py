@@ -8486,6 +8486,17 @@ class TestOxviewExport(unittest.TestCase):
                     self.assertNotIn("color", oxview_nocolor_nt)
                 self.assertEqual(oxdna_nt.base, oxview_nt["type"])
 
+    def test_black_strand_uses_nonzero_oxview_color(self) -> None:
+        # Issue #391: oxView treats color 0 as unspecified, so black (#000000) exports as 1 (#000001).
+        design = sc.Design(helices=[sc.Helix(max_offset=16)], grid=sc.square)
+        design.draw_strand(0, 0).to(8).with_color(sc.Color(0, 0, 0))
+        design.draw_strand(0, 8).to(16).with_color(sc.Color(255, 0, 0))
+
+        oxv = json.loads(design.to_oxview_format())
+        strands = oxv["systems"][0]["strands"]
+        self.assertEqual(1, strands[0]["monomers"][0]["color"])
+        self.assertEqual(0xFF0000, strands[1]["monomers"][0]["color"])
+
     def test_bp(self):
         des = sc.Design()
         des.set_grid(sc.Grid.square)
