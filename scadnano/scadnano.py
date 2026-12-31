@@ -10508,6 +10508,8 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
             seq = domain.dna_sequence
             if seq is None:
                 seq = "T" * domain.dna_length()
+            else:
+                seq = seq.replace("?", "T")
 
             # handle normal domains
             if isinstance(domain, Domain):
@@ -10670,6 +10672,8 @@ def _compute_extension_nucleotides(
     seq = ext.dna_sequence
     if seq is None:
         seq = "T" * ext.dna_length()
+    else:
+        seq = seq.replace("?", "T")
     if is_5p:
         seq = seq[::-1]
 

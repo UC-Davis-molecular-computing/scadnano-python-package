@@ -8371,6 +8371,20 @@ class TestOxdnaExport(unittest.TestCase):
         )
         self.assertEqual(expected, lines[1:])
 
+    def test_unknown_bases_written_as_t(self) -> None:
+        """Unknown '?' bases in partly assigned sequences export as 'T' without mutating the design."""
+        design = sc.Design(helices=[sc.Helix(max_offset=20)], grid=sc.square)
+        design.draw_strand(0, 0).extension_5p(2).move(4).extension_3p(2).with_sequence("?A" + "A?GT" + "C?")
+
+        _, top = design.to_oxdna_format()
+        lines = top.strip().split("\n")[1:]
+        oxdna_bases = [line.split()[1] for line in lines]
+        self.assertEqual(["T", "A", "A", "T", "G", "T", "C", "T"], oxdna_bases)
+
+        oxv_monomers = design.to_oxview_json()["systems"][0]["strands"][0]["monomers"]
+        self.assertEqual(oxdna_bases, [m["type"] for m in oxv_monomers])
+        self.assertEqual("?AA?GTC?", design.strands[0].dna_sequence)
+
     def test_nonzero_min_offset(self) -> None:
         """Shifting a design along its helices, including min_offset, should only translate the nucleotides."""
 
