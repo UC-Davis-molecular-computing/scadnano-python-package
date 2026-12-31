@@ -10702,6 +10702,32 @@ class TestHelixRollRelax(unittest.TestCase):
         exp_ave_angle = 30.0
         self.assertAlmostEqual(exp_ave_angle, act_ave_angle)
 
+    def test_cadnano_v2_scaf_colors_round_trip(self) -> None:
+        custom_color = sc.Color(0xFF, 0x00, 0x00)
+        design = sc.Design(
+            helices=[sc.Helix(max_offset=32, grid_position=(0, 0)), sc.Helix(max_offset=32, grid_position=(0, 1))],
+            grid=sc.Grid.square,
+        )
+        design.add_strand(
+            sc.Strand(domains=[sc.Domain(helix=0, forward=True, start=0, end=16)], color=custom_color, is_scaffold=True)
+        )
+        design.add_strand(
+            sc.Strand(
+                domains=[sc.Domain(helix=1, forward=False, start=0, end=16)],
+                color=sc.default_scaffold_color,
+                is_scaffold=True,
+            )
+        )
+
+        exported = design.to_cadnano_v2_serializable()
+        # Non-default scaffold color is emitted; default #0066cc is omitted.
+        self.assertIn("scaf_colors", exported["vstrands"][0])
+        self.assertNotIn("scaf_colors", exported["vstrands"][1])
+
+        reimported = sc.Design.from_cadnano_v2(json_dict=exported)
+        self.assertEqual(custom_color, reimported.strands[0].color)
+        self.assertEqual(sc.default_scaffold_color, reimported.strands[1].color)
+
 
 if __name__ == "__main__":
     unittest.main()

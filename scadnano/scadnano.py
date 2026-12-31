@@ -6634,6 +6634,9 @@ class Design(_JSONSerializable):
         color: Color = default_cadnano_strand_color
 
         if strand_type == "scaf":
+            for base_id, scaf_color in vstrands[strand_5_end_helix].get("scaf_colors", []):
+                if base_id == strand_5_end_base:
+                    return Color.from_cadnano_v2_int_hex(scaf_color)
             return default_scaffold_color
 
         if strand_type == "stap":
@@ -7242,6 +7245,10 @@ class Design(_JSONSerializable):
             if strand_type == "stap":
                 color = strand.color if strand.color is not None else Color(0, 0, 0)
                 which_helix["stap_colors"].append(self._cadnano_v2_color_of_stap(color, domain))
+            elif strand_type == "scaf":
+                color = strand.color if strand.color is not None else default_scaffold_color
+                if color != default_scaffold_color:
+                    which_helix.setdefault("scaf_colors", []).append(self._cadnano_v2_color_of_stap(color, domain))
 
             self._cadnano_v2_place_strand_segment(which_helix, domain, strand_type)
 
