@@ -10419,5 +10419,27 @@ class TestHelixRollRelax(unittest.TestCase):
         self.assertAlmostEqual(exp_ave_angle, act_ave_angle)
 
 
+class TestMoveStrandOffsets(unittest.TestCase):
+    def test_moves_deletions_and_insertions(self) -> None:
+        design = sc.Design(helices=[sc.Helix(max_offset=40)], grid=sc.square)
+        design.draw_strand(0, 4).move(8).with_deletions([6]).with_insertions([(8, 2)])
+
+        design.move_strand_offsets(5)
+        domain = design.strands[0].domains[0]
+        self.assertEqual(9, domain.start)
+        self.assertEqual(17, domain.end)
+        self.assertEqual([11], domain.deletions)
+        self.assertEqual([(13, 2)], domain.insertions)
+        # oxDNA export must still succeed after shifting deletion/insertion offsets
+        _, top = design.to_oxdna_format()
+        self.assertTrue(top.startswith("9 1\n"))
+
+        design.move_strand_offsets(-3)
+        self.assertEqual(6, domain.start)
+        self.assertEqual(14, domain.end)
+        self.assertEqual([8], domain.deletions)
+        self.assertEqual([(10, 2)], domain.insertions)
+
+
 if __name__ == "__main__":
     unittest.main()

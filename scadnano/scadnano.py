@@ -7849,6 +7849,8 @@ class Design(_JSONSerializable):
             for domain in strand.bound_domains():
                 domain.start += delta
                 domain.end += delta
+                domain.deletions = [offset + delta for offset in domain.deletions]
+                domain.insertions = [(offset + delta, length) for offset, length in domain.insertions]
         self._check_strands_overlap_legally()
 
     def move_strands_on_helices(self, delta: int) -> None:
