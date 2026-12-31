@@ -10554,12 +10554,19 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
     system = _OxdnaSystem()
 
     # each entry is the number of insertions - deletions since the start of a given helix
+    domain_max_offsets: dict[int, int] = {}
+    for strand in design.strands:
+        for domain in strand.domains:
+            if isinstance(domain, Domain):
+                prev = domain_max_offsets.get(domain.helix)
+                domain_max_offsets[domain.helix] = domain.end if prev is None else max(prev, domain.end)
+
     mod_map = {}
     for idx, helix in design.helices.items():
-        if helix.max_offset is not None:
-            mod_map[idx] = [0] * (helix.max_offset - helix.min_offset)
-        else:
-            raise AssertionError("helix.max_offset should be non-None")
+        max_offset = helix.max_offset if helix.max_offset is not None else domain_max_offsets.get(idx)
+        if max_offset is None:
+            continue
+        mod_map[idx] = [0] * (max_offset - helix.min_offset)
 
     # insert each insertion / deletion as a postive / negative number
     for strand in design.strands:
@@ -10572,13 +10579,10 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                     mod_map[domain.helix][deletion - helix.min_offset] = -1
 
     # propagate the modifier so it stays consistent accross domains
-    for idx, helix in design.helices.items():
-        if helix.max_offset is not None:
-            # mod_map[idx] is indexed by offset relative to helix.min_offset
-            for i in range(1, helix.max_offset - helix.min_offset):
-                mod_map[idx][i] += mod_map[idx][i - 1]
-        else:
-            raise AssertionError("helix.max_offset should be non-None")
+    for idx, mods in mod_map.items():
+        # mod_map[idx] is indexed by offset relative to helix.min_offset
+        for i in range(1, len(mods)):
+            mods[i] += mods[i - 1]
 
     # for efficiency just calculate each helix's vector once
     helix_vectors = {idx: _oxdna_get_helix_vectors(design, helix) for idx, helix in design.helices.items()}

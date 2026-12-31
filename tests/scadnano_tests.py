@@ -8685,6 +8685,16 @@ class TestOxdnaExport(unittest.TestCase):
                             self.assertAlmostEqual(expected_vec.y, actual_vec.y)
                             self.assertAlmostEqual(expected_vec.z, actual_vec.z)
 
+    def test_empty_helix_without_max_offset(self) -> None:
+        # Issue #395: oxDNA/oxView export skips empty helices with max_offset=None.
+        design = sc.Design(helices=[sc.Helix(), sc.Helix()], grid=sc.square)
+        design.draw_strand(0, 0).move(8)
+
+        _, top = design.to_oxdna_format()
+        self.assertTrue(top.startswith("8 1\n"))
+        oxview = design.to_oxview_format()
+        self.assertIn('"systems"', oxview)
+
     def test_basic_design(self) -> None:
         """ 2 double strands of length 7 connected across helices.
                   0      7
