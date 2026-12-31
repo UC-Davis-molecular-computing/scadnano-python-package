@@ -10699,7 +10699,8 @@ def _convert_design_to_oxdna_system(design: Design) -> _OxdnaSystem:
                 for loopout_idx in range(strand_length):
                     pos = prev_nuc.center + forward * ((loopout_idx + 1) / (strand_length + 1))
                     old_nuc = dstrand.nucleotides[loopout_idx]
-                    new_nuc = _OxdnaNucleotide(pos, normal.normalize(), forward.normalize(), old_nuc.base)
+                    # oxDNA a3 points from 3' to 5', opposite to forward (5' to 3')
+                    new_nuc = _OxdnaNucleotide(pos, normal.normalize(), -forward.normalize(), old_nuc.base)
                     dstrand.nucleotides[loopout_idx] = new_nuc
 
             sstrand = sstrand.join(dstrand)
@@ -10755,7 +10756,9 @@ def _compute_extension_nucleotides(
     if is_5p:
         seq = seq[::-1]
 
-    new_forw = norm
+    # oxDNA a3 points from 3' to 5': toward the helix for a 5' extension,
+    # away from the helix (opposite to norm) for a 3' extension
+    new_forw = norm if is_5p else -norm
     new_norm = forw
     nucs = []
     for base in seq:

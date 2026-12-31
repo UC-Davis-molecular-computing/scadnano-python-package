@@ -9384,6 +9384,22 @@ class TestOxdnaExport(unittest.TestCase):
             with open(tmpdir + "/oxdna-Export with spaces in name.dat") as f:
                 self.assertEqual(dat, f.read())
 
+    def test_loopout_and_3p_extension_a3_direction(self) -> None:
+        # In oxDNA, a3 points from 3' to 5' (opposite to the 5'->3' backbone step).
+        design = sc.Design(helices=[sc.Helix(max_offset=32) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 0).extension_5p(3).move(8).loopout(1, 4).move(-8).extension_3p(3)
+        dat, _ = design.to_oxdna_format()
+        rows = [list(map(float, line.split())) for line in dat.splitlines()[3:]]
+        centers = [[r[i] + 0.6 * r[3 + i] for i in range(3)] for r in rows]
+
+        # 5' extension (0..2), domain1 (3..10), loopout (11..14), domain2 (15..22), 3' extension (23..25)
+        for idx in [0, 1, 11, 12, 13, 23, 24]:
+            r = rows[idx]
+            step = [b - a for a, b in zip(centers[idx], centers[idx + 1])]
+            length = sum(x * x for x in step) ** 0.5
+            dot = sum(-r[6 + i] * step[i] / length for i in range(3))
+            self.assertAlmostEqual(dot, 1.0, places=2)
+
 
 class TestPlateMaps(unittest.TestCase):
     def setUp(self) -> None:
