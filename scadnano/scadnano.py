@@ -7429,8 +7429,8 @@ class Design(_JSONSerializable):
             if len(strand.domains) == 1 and first_domain.visual_length() == 1 and not strand.circular:
                 raise ValueError(
                     f"cannot export the strand at offset {first_domain.start} of helix {first_domain.helix} to "
-                    f"cadnano v2, since it has only one base. The cadnano v2 format describes a strand by the "
-                    f"links between its bases, so a strand needs at least two."
+                    f"cadnano v2, since it is at only one offset. The cadnano v2 format describes a strand by "
+                    f"the links between its offsets, so a strand needs at least two."
                 )
 
             self._cadnano_v2_check_paranemic_crossovers(strand)

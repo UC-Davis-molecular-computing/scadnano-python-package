@@ -2440,7 +2440,7 @@ class TestExportCadnanoV2(unittest.TestCase):
                 helices = [sc.Helix(max_offset=32, grid_position=(0, row)) for row in range(2)]
                 design = sc.Design(helices=helices, grid=sc.square)
                 design.draw_strand(helix, 10).move(1 if helix == 1 else -1)
-                with self.assertRaisesRegex(ValueError, "only one base"):
+                with self.assertRaisesRegex(ValueError, "only one offset"):
                     design.to_cadnano_v2_json()
 
     def test_crossover_to_same_helix_does_not_require_parity_of_grid_position(self) -> None:
