@@ -12,6 +12,7 @@ import itertools
 import contextlib
 import json
 import math
+import random
 from typing import Iterable, Union, Dict, Any
 
 import openpyxl  # type: ignore
@@ -2073,6 +2074,294 @@ class TestWriteIdtPlateExcelFilePlateNames(unittest.TestCase):
             ],
             self.load_sheets(),
         )
+
+
+class TestAutobreak(unittest.TestCase):
+    # issues #414 and #303
+
+    # 40 bases on each of helices 0, 1, 2
+    SEQUENCE = (
+        "CCGTAATGCCTTTCCCTAACAGAGTTTTTCGAACTCGTGT"
+        "TGTCGAGCGACGGAATTAGATCAGTTAAATGGCAGAAAAC"
+        "TGGCAGGGCTTTTAGTCGTGGGATGATCAGTGGGTAAAGG"
+    )
+
+    @staticmethod
+    def design_without_strands() -> sc.Design:
+        return sc.Design(helices=[sc.Helix(max_offset=2000) for _ in range(8)], grid=sc.square)
+
+    def design_with_scaffold(self, sequence: str | None = SEQUENCE, circular: bool = True) -> sc.Design:
+        design = self.design_without_strands()
+        builder = design.draw_strand(0, 0).to(40).cross(1).to(0).cross(2).to(40).as_scaffold()
+        if circular:
+            builder.as_circular()
+        if sequence is not None:
+            builder.with_sequence(sequence, assign_complement=False)
+        return design
+
+    @staticmethod
+    def staples(design: sc.Design) -> list[sc.Strand]:
+        return [strand for strand in design.strands if not strand.is_scaffold]
+
+    def assert_lengths(self, expected: list[int], design: sc.Design, **kwargs: Any) -> None:
+        design.autobreak(method="length", **kwargs)
+        self.assertCountEqual(expected, [strand.dna_length() for strand in design.strands])
+
+    def test_length__close_to_target_and_even(self) -> None:
+        for end, kwargs, expected in [
+            (98, {}, [49, 49]),
+            (100, {}, [50, 50]),  # 49 + 51 is as close, but less even
+            (147, {}, [49, 49, 49]),
+            (70, dict(target_length=40, min_length=30, max_length=40), [35, 35]),
+            (70, dict(target_length=35, min_length=35, max_length=35), [35, 35]),
+            (60, {}, [60]),
+            (10, {}, [10]),
+        ]:
+            for start, stop in [(0, end), (end, 0)]:
+                with self.subTest(start=start, stop=stop):
+                    design = self.design_without_strands()
+                    design.draw_strand(0, start).to(stop)
+                    self.assert_lengths(expected, design, **kwargs)
+
+    def test_length__min_distance_to_crossover(self) -> None:
+        for kwargs, expected in [
+            (dict(target_length=25, min_length=10, max_length=40), [25, 25]),
+            (dict(target_length=17, min_length=16, max_length=17), [17, 16, 17]),
+            (dict(target_length=29, min_length=21, max_length=29, min_distance_to_crossover=9), [50]),
+            # the domain in the middle is too short for a nick
+            (dict(target_length=25, min_length=10, max_length=40, min_distance_to_crossover=6), [14, 36]),
+        ]:
+            with self.subTest(kwargs=kwargs):
+                design = self.design_without_strands()
+                design.draw_strand(0, 0).to(20).cross(1).to(10).cross(2).to(30)
+                self.assert_lengths(expected, design, **kwargs)
+
+    def test_length__loopout_and_extension(self) -> None:
+        design = self.design_without_strands()
+        design.draw_strand(0, 0).to(20).loopout(1, 5).to(0).extension_3p(4)
+        self.assert_lengths([28, 21], design, target_length=24, min_length=4, max_length=45)
+
+    def test_length__insertions_and_deletions(self) -> None:
+        for forward in [True, False]:
+            with self.subTest(forward=forward):
+                design = self.design_without_strands()
+                design.draw_strand(0, 0 if forward else 40).to(40 if forward else 0)
+                for offset in [3, 20]:
+                    design.add_deletion(0, offset)
+                design.add_insertion(0, 30, 4)
+                design.autobreak(method="length", target_length=2, min_length=1, max_length=20)
+                self.assertGreater(len(design.strands), 10)
+                self.assertEqual(42, sum(strand.dna_length() for strand in design.strands))
+                for domain in design.helices[0].domains:
+                    for offset in domain.deletions + [offset for offset, _ in domain.insertions]:
+                        self.assertTrue(domain.start < offset < domain.end - 1)
+
+    def test_length__circular(self) -> None:
+        for n, expected in [(25, [50]), (49, [49, 49]), (100, [50, 50, 50, 50])]:
+            with self.subTest(n=n):
+                design = self.design_without_strands()
+                design.draw_strand(0, 0).to(n).cross(1).to(0).as_circular()
+                self.assert_lengths(expected, design)
+                self.assertFalse(any(strand.circular for strand in design.strands))
+
+    def test_returns_strands_that_cannot_be_cut(self) -> None:
+        design = self.design_without_strands()
+        design.draw_strand(0, 0).to(5).cross(1).to(0).cross(2).to(5).cross(3).to(0)
+        design.draw_strand(4, 0).to(5).cross(5).to(0).as_circular()
+        design.draw_strand(6, 0).to(24)
+        design.draw_strand(7, 0).to(3)
+        short, circle, _, tiny = design.strands
+        uncut = design.autobreak(method="length", target_length=10, min_length=4, max_length=12)
+        self.assertEqual([id(short), id(circle)], [id(strand) for strand in uncut])
+        self.assertTrue(any(strand is tiny for strand in design.strands))
+        self.assertCountEqual([20, 10, 3, 12, 12], [strand.dna_length() for strand in design.strands])
+
+    def test_dna_and_colors(self) -> None:
+        design = self.design_without_strands()
+        red = sc.Color(255, 0, 0)
+        design.draw_strand(0, 0).to(100).with_sequence("ACGTACGTAC" * 10).with_color(red)
+        design.autobreak()
+        self.assertEqual(["ACGTACGTAC" * 5] * 2, [strand.dna_sequence for strand in design.strands])
+        first, second = sorted(design.strands, key=lambda strand: strand.domains[0].start)
+        self.assertEqual(red, first.color)
+        self.assertNotEqual(red, second.color)
+
+    def test_which_strands(self) -> None:
+        def design_and_strands() -> tuple[sc.Design, list[sc.Strand]]:
+            design = self.design_without_strands()
+            design.draw_strand(0, 0).to(500).as_scaffold()
+            design.draw_strand(1, 0).to(100)
+            design.draw_strand(2, 0).to(100)
+            return design, list(design.strands)
+
+        for which, expected in [(None, [1, 2, 2]), ([], [1, 1, 1]), ([2], [1, 1, 2]), ([0], [10, 1, 1])]:
+            with self.subTest(which=which):
+                design, strands = design_and_strands()
+                design.autobreak(strands=None if which is None else [strands[i] for i in which])
+                self.assertEqual(expected, [len(design.helices[helix].domains) for helix in range(3)])
+                for strand in design.strands:
+                    self.assertEqual(strand.domains[0].helix == 0, strand.is_scaffold)
+                    if strand.is_scaffold:
+                        self.assertEqual(sc.default_scaffold_color, strand.color)
+        design, _ = design_and_strands()
+        with self.assertRaises(ValueError):
+            design.autobreak(strands=[design_and_strands()[1][1]])
+
+    def test_illegal_parameters(self) -> None:
+        design = self.design_with_scaffold()
+        for kwargs in [
+            dict(method="best"),
+            dict(min_length=0),
+            dict(min_length=61),
+            dict(target_length=0),
+            dict(min_distance_to_crossover=0),
+        ]:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    design.autobreak(**kwargs)
+
+    def test_log_probability_bound__same_as_pyOrigamiBreak(self) -> None:
+        # computed with utilities.py of pyOrigamiBreak: sequence_to_dG_dH_dS, position_to_loop_dG, and conc_to_dG at 50 C
+        three = [(0, 21, 10), (1, 10, 25), (2, 25, 8)]
+        around = [(2, 21, 10), (0, 17, 10)]
+        for path, circular, expected in [
+            (three, True, 7.973505889151238e-7),
+            (three, False, 7.973505889151238e-7),
+            (around, True, 4.4195285172305505),
+            (around, False, 5.597546763013804),
+            ([(0, 13, 10)], True, 17.37354268560521),
+            ([(0, 11, 10)], True, 19.302879621584836),
+        ]:
+            with self.subTest(path=path, circular=circular):
+                design = self.design_with_scaffold(circular=circular)
+                helix, start, end = path[0]
+                builder = design.draw_strand(helix, start).to(end)
+                for helix, start, end in path[1:]:
+                    builder.cross(helix, start).to(end)
+                actual = design.log_probability_bound(design.strands[1])
+                assert actual is not None
+                self.assertAlmostEqual(1, -actual / expected, places=6)
+
+    def log_odds(self, design: sc.Design, strand: sc.Strand) -> float:
+        """-deltaG/RT"""
+        log_probability = design.log_probability_bound(strand)
+        assert log_probability is not None
+        return -math.log(math.expm1(-log_probability))
+
+    def test_log_probability_bound__unknown_bases_are_averaged(self) -> None:
+        def log_odds(sequence: str | None) -> float:
+            design = self.design_with_scaffold(sequence)
+            design.draw_strand(0, 13).to(10)
+            return self.log_odds(design, design.strands[1])
+
+        all_log_odds = [
+            log_odds("A" * 10 + "".join(bases) + "A" * 107) for bases in itertools.product("ACGT", repeat=3)
+        ]
+        self.assertAlmostEqual(sum(all_log_odds) / 64, log_odds(None), places=9)
+        self.assertAlmostEqual(sum(all_log_odds) / 64, log_odds("?" * 120), places=9)
+
+    def test_log_probability_bound__insertions_and_deletions(self) -> None:
+        def log_odds(length: int, deletions: tuple[list[int], list[int]], insertions: list[tuple[int, int]]) -> float:
+            design = self.design_without_strands()
+            design.draw_strand(0, 0).to(length).as_scaffold()
+            design.draw_strand(0, length).to(0)
+            for strand, deletions_of_strand in zip(design.strands, deletions):
+                strand.domains[0].deletions = deletions_of_strand
+                strand.domains[0].insertions = list(insertions)
+            scaffold = design.strands[0]
+            scaffold.set_dna_sequence("G" * scaffold.dna_length())
+            return self.log_odds(design, design.strands[1])
+
+        plain = log_odds(12, ([], []), [])
+        self.assertAlmostEqual(plain, log_odds(10, ([], []), [(5, 2)]), places=9)
+        self.assertAlmostEqual(plain, log_odds(13, ([4], [4]), []), places=9)
+        self.assertGreater(plain, log_odds(12, ([], [4]), []) + 1)
+
+    def test_log_probability_bound__not_bound_to_scaffold(self) -> None:
+        design = self.design_with_scaffold()
+        design.draw_strand(5, 0).to(30)
+        self.assertIsNone(design.log_probability_bound(design.strands[0]))
+        self.assertIsNone(design.log_probability_bound(design.strands[1]))
+
+    def test_log_probability_folded(self) -> None:
+        design = self.design_with_scaffold()
+        self.assertEqual(0, design.log_probability_folded())
+        design.draw_strand(0, 21).to(10).cross(1).to(25).cross(2).to(8)
+        design.draw_strand(0, 30).to(22)
+        design.draw_strand(5, 0).to(30)  # not bound to the scaffold
+        log_probabilities = [design.log_probability_bound(strand) for strand in design.strands[1:3]]
+        self.assertAlmostEqual(
+            math.prod(
+                math.exp(log_probability) for log_probability in log_probabilities if log_probability is not None
+            ),
+            math.exp(design.log_probability_folded()),
+        )
+        self.assertLess(design.log_probability_folded(), 0)
+        with self.assertRaises(ValueError):
+            self.design_without_strands().log_probability_folded()
+
+    def test_thermodynamic__no_better_way_on_random_strands(self) -> None:
+        rng = random.Random(7)
+        num_solved = 0
+        for _ in range(80):
+            circular, circular_scaffold = rng.random() < 0.5, rng.random() < 0.5
+            left, length0, length1 = rng.randrange(15), rng.randint(2, 7), rng.randint(2, 7)
+            min_distance, min_length = rng.randint(1, 2), rng.randint(1, 4)
+            max_length = min_length + rng.randint(1, 8)
+            sequence = "".join(rng.choices("ACGT?", k=120))
+
+            def new_design(circular: bool) -> sc.Design:
+                design = self.design_with_scaffold(sequence, circular_scaffold)
+                builder = design.draw_strand(0, left + length0).to(left).cross(1).to(left + length1)
+                if circular:
+                    builder.as_circular()
+                return design
+
+            # all nicks, as arguments for add_nick
+            possible = [
+                (helix, left + k, helix == 1)
+                for helix, length in [(0, length0), (1, length1)]
+                for k in range(1, length)
+                # k counts from the left, where the crossover from helix 0 to 1 is
+                if k >= min_distance and (length - k >= min_distance or not circular)
+            ]
+            # try up to 3 nicks; if more are better, autobreak finds an even better solution
+            best = None
+            for n in range(1 if circular else 0, 4):
+                for nicks in itertools.combinations(possible, n):
+                    design = new_design(circular)
+                    for nick in nicks:
+                        design.add_nick(*nick)
+                    if all(min_length <= staple.dna_length() <= max_length for staple in self.staples(design)):
+                        log_probability = design.log_probability_folded()
+                        best = log_probability if best is None else max(best, log_probability)
+
+            design = new_design(circular)
+            uncut = design.autobreak(
+                min_length=min_length, max_length=max_length, min_distance_to_crossover=min_distance
+            )
+            if best is None:
+                continue
+            num_solved += 1
+            self.assertEqual([], uncut)
+            self.assertGreaterEqual(design.log_probability_folded(), best - 1e-6)
+            for staple in self.staples(design):
+                self.assertTrue(min_length <= staple.dna_length() <= max_length)
+        self.assertGreater(num_solved, 40)
+
+    def test_thermodynamic__strand_not_bound_to_scaffold_is_cut_by_length(self) -> None:
+        design = self.design_with_scaffold()
+        design.draw_strand(5, 0).to(98)
+        design.autobreak()
+        self.assertEqual([49, 49], [staple.dna_length() for staple in self.staples(design)])
+
+    def test_nick_on_scaffold_keeps_scaffold(self) -> None:
+        design = self.design_with_scaffold(circular=False)
+        design.add_nick(0, 20, True)
+        self.assertEqual(2, len(design.strands))
+        for strand in design.strands:
+            self.assertTrue(strand.is_scaffold)
+            self.assertEqual(sc.default_scaffold_color, strand.color)
 
 
 class TestExportCadnanoV2(unittest.TestCase):
