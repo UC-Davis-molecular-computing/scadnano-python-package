@@ -2355,6 +2355,40 @@ class TestAutobreak(unittest.TestCase):
         design.autobreak()
         self.assertEqual([49, 49], [staple.dna_length() for staple in self.staples(design)])
 
+    def test_thermodynamic__short_circular_strand_with_one_bound_part(self) -> None:
+        # no piece may contain the bound part twice
+        design = self.design_without_strands()
+        design.draw_strand(0, 8).to(16).as_scaffold()
+        design.draw_strand(0, 24).to(0).cross(1).to(24).as_circular()
+        self.assertEqual([], design.autobreak())
+        self.assertEqual([48], [staple.dna_length() for staple in self.staples(design)])
+        self.assertFalse(self.staples(design)[0].circular)
+
+    def test_negative_offsets_with_dna(self) -> None:
+        for circular in [False, True]:
+            with self.subTest(circular=circular):
+                design = sc.Design(
+                    helices=[sc.Helix(min_offset=-100, max_offset=100) for _ in range(2)], grid=sc.square
+                )
+                builder = design.draw_strand(0, -90).to(10).cross(1).to(-90)
+                if circular:
+                    builder.as_circular()
+                builder.with_sequence("ACGTT" * 40)
+                before = {
+                    (domain.helix, offset): domain.dna_sequence_in(offset, offset)
+                    for domain in design.strands[0].bound_domains()
+                    for offset in range(domain.start, domain.end)
+                }
+                design.autobreak()
+                self.assertGreater(len(design.strands), 3)
+                after = {
+                    (domain.helix, offset): domain.dna_sequence_in(offset, offset)
+                    for strand in design.strands
+                    for domain in strand.bound_domains()
+                    for offset in range(domain.start, domain.end)
+                }
+                self.assertEqual(before, after)
+
     def test_nick_on_scaffold_keeps_scaffold(self) -> None:
         design = self.design_with_scaffold(circular=False)
         design.add_nick(0, 20, True)

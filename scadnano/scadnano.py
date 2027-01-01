@@ -2559,7 +2559,7 @@ class Domain(_JSONSerializable):
             return ""
         if offset_left >= self.end:
             return ""
-        if offset_right < 0:
+        if offset_right < self.start:
             return ""
 
         str_idx_left = self.domain_offset_to_strand_dna_idx(offset_left, self.forward)
@@ -10460,7 +10460,7 @@ def _autobreak_best_nicks(
         pieces = []
         for next_node in range(node + 1, len(nodes)):
             piece_length = nodes[next_node] - nodes[node]
-            if piece_length > max_length:
+            if piece_length > max_length or piece_length > length:  # longer than once around a circular strand
                 break
             if piece_length >= min_length:
                 if neg_log_probability is not None:
