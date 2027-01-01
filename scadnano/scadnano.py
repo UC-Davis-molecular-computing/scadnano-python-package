@@ -7197,27 +7197,16 @@ class Design(_JSONSerializable):
         start, end, forward = domain.start, domain.end, domain.forward
         strand_helix = helix_dct["num"]
 
+        # Link each base to the previous and next base of the domain. The first and last base of the domain
+        # (the same one if the domain has only one base) have only one of them or none;
+        # _cadnano_v2_place_crossover links them to the other domains of the strand.
         for i_base in range(start, end):
-            if forward:
-                from_helix, from_base = strand_helix, i_base - 1
-                to_helix, to_base = strand_helix, i_base + 1
-            else:
-                from_helix, from_base = strand_helix, i_base + 1
-                to_helix, to_base = strand_helix, i_base - 1
-
-            if i_base == start:
-                if forward:
-                    helix_dct[strand_type][i_base][2:] = [to_helix, to_base]
-                else:
-                    helix_dct[strand_type][i_base][:2] = [from_helix, from_base]
-            elif i_base < end - 1:
-                helix_dct[strand_type][i_base] = [from_helix, from_base, to_helix, to_base]
-            else:
-                if forward:
-                    helix_dct[strand_type][i_base][:2] = [from_helix, from_base]
-                else:
-                    helix_dct[strand_type][i_base][2:] = [to_helix, to_base]
-        return
+            base = helix_dct[strand_type][i_base]
+            base_from, base_to = (i_base - 1, i_base + 1) if forward else (i_base + 1, i_base - 1)
+            if start <= base_from < end:
+                base[:2] = [strand_helix, base_from]
+            if start <= base_to < end:
+                base[2:] = [strand_helix, base_to]
 
     @staticmethod
     def _cadnano_v2_place_crossover(
@@ -7316,30 +7305,9 @@ class Design(_JSONSerializable):
         if strand.circular:
             first_domain = strand.first_bound_domain()
             first_helix = dct["vstrands"][helices_ids_reverse[first_domain.helix]]
-            first_start, first_end, first_forward = first_domain.start, first_domain.end, first_domain.forward
-
             last_domain = strand.last_bound_domain()
             last_helix = dct["vstrands"][helices_ids_reverse[last_domain.helix]]
-            last_start, last_end, last_forward = last_domain.start, last_domain.end, last_domain.forward
-
-            the_base_from = last_end - 1
-            the_base_to = first_start
-
-            if not last_forward:
-                the_base_from = last_start
-
-            if not first_forward:
-                the_base_to = first_end - 1
-
-            if first_helix[strand_type][the_base_to][:2] == [-1, -1]:
-                first_helix[strand_type][the_base_to][:2] = [last_helix["num"], the_base_from]
-            else:
-                first_helix[strand_type][the_base_to][2:] = [last_helix["num"], the_base_from]
-
-            if last_helix[strand_type][the_base_from][:2] == [-1, -1]:
-                last_helix[strand_type][the_base_from][:2] = [first_helix["num"], the_base_to]
-            else:
-                last_helix[strand_type][the_base_from][2:] = [first_helix["num"], the_base_to]
+            self._cadnano_v2_place_crossover(last_helix, first_helix, last_domain, first_domain, strand_type)
 
     def _cadnano_v2_fill_blank(self, dct: dict, num_bases: int, design_grid: Grid) -> dict[int, int]:
         """Creates blank cadnanov2 helices in and initialized all their fields."""
@@ -7456,6 +7424,14 @@ class Design(_JSONSerializable):
                         "going forward and odd helices have the scaffold going backward see "
                         f"the spec v2.txt Note 4. {domain}"
                     )
+
+            first_domain = strand.first_bound_domain()
+            if len(strand.domains) == 1 and first_domain.visual_length() == 1 and not strand.circular:
+                raise ValueError(
+                    f"cannot export the strand at offset {first_domain.start} of helix {first_domain.helix} to "
+                    f"cadnano v2, since it has only one base. The cadnano v2 format describes a strand by the "
+                    f"links between its bases, so a strand needs at least two."
+                )
 
             self._cadnano_v2_check_paranemic_crossovers(strand)
 

@@ -2373,6 +2373,76 @@ class TestExportCadnanoV2(unittest.TestCase):
                     self.assertEqual(1, len(output_design.strands))
                     self.assertListEqual(design.strands[0].domains, output_design.strands[0].domains)
 
+    def test_one_base_domains(self) -> None:
+        # issue #374
+        # each path is the (helix, 5' offset, 3' offset) of each domain of a scaffold or staple
+        paths = {
+            "first": ("scaf", [(0, 10, 10), (1, 10, 5)]),
+            "first reverse": ("scaf", [(1, 10, 10), (0, 10, 15)]),
+            "middle": ("scaf", [(0, 5, 10), (1, 10, 10), (2, 10, 15)]),
+            "middle reverse": ("stap", [(1, 5, 10), (2, 10, 10), (3, 10, 15)]),
+            "last": ("scaf", [(1, 15, 10), (0, 10, 10)]),
+            "last reverse": ("scaf", [(0, 5, 10), (1, 10, 10)]),
+            "all": ("stap", [(0, 10, 10), (1, 10, 10), (2, 10, 10), (3, 10, 10)]),
+        }
+        for name, (strand_type, path) in paths.items():
+            for circular in [False, True]:
+                with self.subTest(name=name, circular=circular):
+                    domains = [
+                        sc.Domain(helix, (helix % 2 == 0) == (strand_type == "scaf"), min(p5, p3), max(p5, p3) + 1)
+                        for helix, p5, p3 in path
+                    ]
+                    strand = sc.Strand(list(domains), is_scaffold=strand_type == "scaf", circular=circular)
+                    # a strand next to it, whose links must not change
+                    helix = path[0][0]
+                    neighbor = sc.Strand(
+                        [sc.Domain(helix, domains[0].forward, 20, 25)], is_scaffold=strand_type == "scaf"
+                    )
+                    helices = [sc.Helix(max_offset=32, grid_position=(0, row)) for row in range(4)]
+                    design = sc.Design(helices=helices, strands=[strand, neighbor], grid=sc.square)
+
+                    exported = design.to_cadnano_v2_serializable()
+
+                    expected = {helix: [[-1, -1, -1, -1] for _ in range(32)] for helix in range(4)}
+                    for domains_of_strand, closed in [(domains, circular), (neighbor.bound_domains(), False)]:
+                        bases = [
+                            (domain.helix, base)
+                            for domain in domains_of_strand
+                            for base in range(domain.start, domain.end)[:: 1 if domain.forward else -1]
+                        ]
+                        links = list(zip(bases, bases[1:])) + ([(bases[-1], bases[0])] if closed else [])
+                        for (helix_from, base_from), (helix_to, base_to) in links:
+                            expected[helix_from][base_from][2:] = [helix_to, base_to]
+                            expected[helix_to][base_to][:2] = [helix_from, base_from]
+                    for vstrand in exported["vstrands"]:
+                        self.assertListEqual(expected[vstrand["num"]], vstrand[strand_type])
+
+                    imported = sc.Design.from_cadnano_v2(json_dict=exported)
+                    self.assertEqual(2, len(imported.strands))
+                    imported_strand = next(s for s in imported.strands if len(s.domains) == len(domains))
+                    self.assertEqual(circular, imported_strand.circular)
+                    self.assertCountEqual(domains, imported_strand.domains)
+
+    def test_one_base_domain_next_to_another_strand(self) -> None:
+        # issue #374
+        # The one-base domain at offset 10 was linked to the base at offset 11, in the other strand.
+        helices = [sc.Helix(max_offset=32, grid_position=(0, row)) for row in range(2)]
+        design = sc.Design(helices=helices, grid=sc.square)
+        design.draw_strand(1, 16).to(10).cross(0).to(11).as_scaffold()
+        design.draw_strand(0, 11).to(16).as_scaffold()
+        imported = sc.Design.from_cadnano_v2(json_dict=design.to_cadnano_v2_serializable())
+        self.assertCountEqual([s.domains for s in design.strands], [s.domains for s in imported.strands])
+
+    def test_strand_of_one_base_cannot_be_exported(self) -> None:
+        # issue #374
+        for helix in [0, 1]:
+            with self.subTest(helix=helix):
+                helices = [sc.Helix(max_offset=32, grid_position=(0, row)) for row in range(2)]
+                design = sc.Design(helices=helices, grid=sc.square)
+                design.draw_strand(helix, 10).move(1 if helix == 1 else -1)
+                with self.assertRaisesRegex(ValueError, "only one base"):
+                    design.to_cadnano_v2_json()
+
     def test_crossover_to_same_helix_does_not_require_parity_of_grid_position(self) -> None:
         design = sc.Design(helices=[sc.Helix(max_offset=32, grid_position=(0, 1))], grid=sc.square)
         design.draw_strand(0, 0).move(8).cross(0, 12).move(8).as_scaffold()
