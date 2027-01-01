@@ -70,6 +70,7 @@ import dataclasses
 from abc import abstractmethod, ABC, ABCMeta
 import json
 import enum
+import functools
 import itertools
 import re
 import math
@@ -2558,7 +2559,7 @@ class Domain(_JSONSerializable):
             return ""
         if offset_left >= self.end:
             return ""
-        if offset_right < 0:
+        if offset_right < self.start:
             return ""
 
         str_idx_left = self.domain_offset_to_strand_dna_idx(offset_left, self.forward)
@@ -9018,7 +9019,8 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             whether to assign a new color to one of the :any:`Strand`'s resulting from the nick.
             If False, both :any:`Strand`'s created have the same color as the original.
             If True, one :any:`Strand` keeps the same color as the original and the other
-            is assigned a new color.
+            is assigned a new color, unless the original is a scaffold; then both are scaffolds
+            with the same color as the original.
         """
         # check that a domain exists at the proper address
         for domain_to_remove in self.domains_at(helix, offset):
@@ -9144,15 +9146,17 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
                 modifications_int=mods_int_before,
                 name=strand.name,
                 label=strand.label,
+                is_scaffold=strand.is_scaffold,
             )
 
-            color_after = next(self.color_cycler) if new_color else strand.color
+            color_after = next(self.color_cycler) if new_color and not strand.is_scaffold else strand.color
             strand_after: Strand = Strand(
                 domains=domains_after,
                 dna_sequence=seq_after_whole,
                 color=color_after,
                 modification_3p=strand.modification_3p,
                 modifications_int=mods_int_after,
+                is_scaffold=strand.is_scaffold,
             )
 
             # both new strands constructed successfully, so it is now safe to swap them in
@@ -10201,6 +10205,168 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             for deletionIdx in deletionIndices:
                 self.add_deletion(vhidx, deletionIdx)
 
+    def autobreak(
+        self,
+        method: Literal["thermodynamic", "length"] = "thermodynamic",
+        target_length: int = 49,
+        min_length: int = 15,
+        max_length: int = 60,
+        min_distance_to_crossover: int = 3,
+        strands: Iterable[Strand] | None = None,
+    ) -> list[Strand]:
+        """Cuts long staples, such as those made by :meth:`Design.autostaple`, into staples with a length from
+        `min_length` to `max_length`, by adding nicks. With the same parameters, it chooses the same nicks as
+        Edit → Autobreak in version 2 of the scadnano web interface.
+
+        For each strand, the nicks are the best possible ones, according to `method`:
+
+        - ``'thermodynamic'``:
+          The staples bind to the scaffold as strongly as possible: the nicks maximize the probability that all
+          pieces of the strand are bound, as estimated by :meth:`Design.log_probability_bound`.
+          This depends on the DNA sequence of the scaffold, so it is best to assign that first.
+          A strand that is not bound to a scaffold is cut as with ``'length'``.
+        - ``'length'``:
+          The lengths of the staples are as close as possible to `target_length`: the nicks minimize the sum of
+          the distances of the lengths from `target_length`, and among several such solutions, the sum of the
+          squares of these distances.
+
+        A nick is only made inside a :any:`Domain`, and not next to an insertion or deletion.
+        All lengths are in DNA bases, so they take insertions and deletions into account.
+
+        A linear strand with an allowed length can stay as it is, if no nicks are better.
+        A circular strand gets at least one nick.
+        If there is no way to cut a strand into pieces with allowed lengths, it stays as it is.
+
+        The search for the best nicks is based on autobreak of
+        `cadnano2 <https://github.com/douglaslab/cadnano2>`_.
+
+        :param method:
+            how to choose the nicks, either ``'thermodynamic'`` or ``'length'``; see above
+        :param target_length:
+            length that the staples should be close to. If `method` is ``'thermodynamic'``, this is only used for
+            strands that are not bound to a scaffold.
+        :param min_length:
+            minimum length of each staple (inclusive)
+        :param max_length:
+            maximum length of each staple (inclusive)
+        :param min_distance_to_crossover:
+            minimum number of bases between a nick and the closest crossover, :any:`Loopout`, or :any:`Extension`
+            of the same strand
+        :param strands:
+            the strands to cut, which must be in this :any:`Design`. If not specified, all strands that are not
+            scaffolds are cut.
+        :return:
+            the strands that are circular or longer than `max_length`, but stay as they are because there is no way
+            to cut them into pieces with allowed lengths
+        :raises ValueError:
+            if a parameter is not legal, or if a strand in `strands` is not in this :any:`Design`
+        """
+        if method not in ("thermodynamic", "length"):
+            raise ValueError(f"method must be 'thermodynamic' or 'length', but is {method!r}")
+        if not 1 <= min_length <= max_length:
+            raise ValueError(
+                f"must have 1 <= min_length <= max_length, but min_length={min_length} and max_length={max_length}"
+            )
+        if target_length < 1:
+            raise ValueError(f"target_length must be at least 1, but is {target_length}")
+        if min_distance_to_crossover < 1:
+            raise ValueError(f"min_distance_to_crossover must be at least 1, but is {min_distance_to_crossover}")
+
+        if strands is None:
+            strands_to_cut = [strand for strand in self.strands if not strand.is_scaffold]
+        else:
+            ids = {id(strand) for strand in strands}
+            strands_to_cut = [strand for strand in self.strands if id(strand) in ids]
+            if len(strands_to_cut) < len(ids):
+                raise ValueError("each strand in strands must be one of the strands of this design")
+
+        scaffold_binding = _ScaffoldBinding(self) if method == "thermodynamic" else None
+        uncut: list[Strand] = []
+        nicks: list[_PossibleNick] = []
+        for strand in strands_to_cut:
+            best_nicks = _autobreak_best_nicks(
+                strand,
+                target_length=target_length,
+                min_length=min_length,
+                max_length=max_length,
+                min_distance=min_distance_to_crossover,
+                neg_log_probability=scaffold_binding.neg_log_probability(strand) if scaffold_binding else None,
+            )
+            if best_nicks is not None:
+                # add_nick gives the part on the 3' side a new color, so the nick closest to the 3' end is first
+                nicks.extend(reversed(best_nicks))
+            elif strand.circular or strand.dna_length() > max_length:
+                uncut.append(strand)
+
+        for nick in nicks:
+            self.add_nick(nick.helix, nick.offset, nick.forward)
+        return uncut
+
+    def log_probability_bound(self, strand: Strand) -> float | None:
+        """Estimates how strongly `strand` binds to the scaffold: returns the natural logarithm of the probability
+        that it is bound, so ``math.exp(design.log_probability_bound(strand))`` is the probability.
+        Returns None if `strand` is not bound to a scaffold.
+
+        This uses the thermodynamic model of
+        `pyOrigamiBreak <https://github.com/douglaslab/pyOrigamiBreak>`_, described in
+        `Design principles for accurate folding of DNA origami <https://doi.org/10.1073/pnas.2406769121>`_
+        by Aksel, Navarro, Fong, and Douglas (PNAS 2024). The probability is
+        :math:`e^{-\\Delta G/RT} / (1 + e^{-\\Delta G/RT})` at 50 °C, where :math:`\\Delta G` is the sum of these
+        free energies:
+
+        - for the strand to find the scaffold, with 100 nM of each staple and 10 nM of scaffold
+        - for the hybridization of each part of the strand that is bound to the scaffold without a crossover of
+          either strand, with 12.5 mM magnesium and 40 mM Tris
+        - for closing a loop of the scaffold between each two consecutive parts. This depends on the distance
+          between them along the scaffold.
+
+        Where the scaffold has no DNA sequence, this uses the average energy over all possible bases.
+        The sequence of `strand` is ignored; it is assumed to be complementary to the scaffold.
+        If `strand` is circular, the last loop, which closes the circle, is not counted.
+
+        :param strand:
+            the strand, which must be in this :any:`Design`
+        :return:
+            natural logarithm of the probability that `strand` is bound to the scaffold,
+            or None if it is not bound to one in this :any:`Design`, or is a scaffold itself
+        """
+        if strand.is_scaffold:
+            return None
+        neg_log_probability = _ScaffoldBinding(self).neg_log_probability(strand)
+        return None if neg_log_probability is None else -neg_log_probability(0, strand.dna_length())
+
+    def log_probability_folded(self) -> float:
+        """Estimates how likely this DNA origami is to fold correctly: returns the natural logarithm of the
+        probability that all staples are bound to the scaffold, so
+        ``math.exp(design.log_probability_folded())`` is the probability.
+
+        This is equation (1) of
+        `Design principles for accurate folding of DNA origami <https://doi.org/10.1073/pnas.2406769121>`_
+        by Aksel, Navarro, Fong, and Douglas (PNAS 2024): the product of the probabilities of all staples,
+        so this method returns the sum of :meth:`Design.log_probability_bound` over all staples.
+        Staples that are not bound to a scaffold are ignored.
+
+        The model assumes that the staples bind independently, at equilibrium, at 50 °C. It ignores kinetics and
+        cooperativity. It is most useful for comparing designs with each other, not as the fraction of origamis
+        that are folded correctly in an experiment. To compare designs of different sizes, the paper divides this
+        number by the number of base pairs between the scaffold and the staples (equation (3)).
+
+        :return:
+            natural logarithm of the probability that all staples are bound to the scaffold
+        :raises ValueError:
+            if this :any:`Design` has no scaffold
+        """
+        if self.scaffold is None:
+            raise ValueError("the design has no scaffold")
+        scaffold_binding = _ScaffoldBinding(self)
+        total = 0.0
+        for strand in self.strands:
+            if not strand.is_scaffold:
+                neg_log_probability = scaffold_binding.neg_log_probability(strand)
+                if neg_log_probability is not None:
+                    total -= neg_log_probability(0, strand.dna_length())
+        return total
+
     def helix_is_even_parity(self, helix_or_idx: Helix | int) -> bool:
         """Get parity from grid position, not helix index"""
         if isinstance(helix_or_idx, int):
@@ -10213,6 +10379,405 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
 
         (c, r) = helix.grid_position
         return self.is_even_parity(r, c)
+
+
+# -ln of the probability that a piece of a strand is bound, given the number of bases of the strand before the piece,
+# and the length of the piece. See _ScaffoldBinding.neg_log_probability.
+_NegLogProbability = Callable[[int, int], float]
+
+# A piece that autobreak can make: the number of nodes from its start to its end, its cost, and a number that decides ties.
+_AutobreakPiece = tuple[int, float, int]
+
+
+@dataclass(frozen=True)
+class _PossibleNick:
+    """A nick that autobreak can make, with the same meaning of `helix`, `offset`, `forward` as in
+    :meth:`Design.add_nick`."""
+
+    helix: int
+    offset: int
+    forward: bool
+    position: int  # number of bases of the strand on the 5' side of the nick
+
+
+# The search for the best nicks is based on autobreak of cadnano2 (https://github.com/douglaslab/cadnano2,
+# plugins/autobreak), by Shawn Douglas, Nick Conway, Jonathan deWerd, and others; see LICENSE-cadnano2.txt.
+# The possible nicks are the nodes of a graph, with an edge between two of them if the piece of the strand between them
+# has an allowed length. The best nicks are the shortest path from the 5' end of the strand to the 3' end.
+#
+# This is a port of src/reducers/autobreak.ts of https://github.com/UC-Davis-molecular-computing/scadnano2, and should
+# choose the same nicks as that.
+
+
+def _autobreak_best_nicks(
+    strand: Strand,
+    target_length: int,
+    min_length: int,
+    max_length: int,
+    min_distance: int,
+    neg_log_probability: _NegLogProbability | None,
+) -> list[_PossibleNick] | None:
+    """Returns the best nicks for `strand`, from 5' to 3', or None if there is no way to cut it into pieces with
+    allowed lengths. Nicks are chosen by length if `neg_log_probability` is None."""
+    length = strand.dna_length()
+    nicks = _autobreak_possible_nicks(strand, min_distance)
+
+    # The nodes of the graph are the number of bases before each place where a piece can start or end.
+    # For a circular strand, they go twice around the circle, so that each piece is between two of them.
+    nodes = [nick.position for nick in nicks]
+    if strand.circular:
+        nodes += [position + length for position in nodes]
+    else:
+        nodes = [0] + nodes + [length]
+
+    @functools.cache
+    def pieces_from(node: int) -> list[_AutobreakPiece]:
+        """all pieces with an allowed length that start at `nodes[node]`, from short to long"""
+        pieces = []
+        for next_node in range(node + 1, len(nodes)):
+            piece_length = nodes[next_node] - nodes[node]
+            if piece_length > max_length or piece_length > length:  # longer than once around a circular strand
+                break
+            if piece_length >= min_length:
+                if neg_log_probability is not None:
+                    piece = next_node - node, neg_log_probability(nodes[node], piece_length), 0
+                else:
+                    distance = abs(piece_length - target_length)
+                    piece = next_node - node, distance, distance**2
+                pieces.append(piece)
+        return pieces
+
+    if not strand.circular:
+        solution = _autobreak_shortest_path(0, len(nodes) - 1, pieces_from)
+        return None if solution is None else [nicks[node - 1] for node in solution[1]]
+
+    # Every solution has a nick in the first max_length bases of the circle, so it is enough to start at each of those.
+    num_nicks = len(nicks)
+    best: tuple[tuple[float, int], list[int]] | None = None
+    for first in range(num_nicks):
+        if nodes[first] >= max_length:
+            break
+        solution = _autobreak_shortest_path(
+            first,
+            first + num_nicks,
+            # after the first time around, the pieces are the same again
+            lambda node: pieces_from(node if node < num_nicks else node - num_nicks),
+            None if best is None else best[0],
+        )
+        if solution is not None:
+            best = solution[0], [first] + solution[1]
+    return None if best is None else [nicks[node % num_nicks] for node in best[1]]
+
+
+def _autobreak_possible_nicks(strand: Strand, min_distance: int) -> list[_PossibleNick]:
+    """Returns all nicks that autobreak is allowed to make in `strand`, from 5' to 3'."""
+    nicks = []
+    num_bases_before = 0
+    for i, domain in enumerate(strand.domains):
+        length = domain.dna_length()
+        if isinstance(domain, Domain):
+            joined_5p = strand.circular or i > 0
+            joined_3p = strand.circular or i < len(strand.domains) - 1
+            first = min_distance if joined_5p else 1
+            last = length - (min_distance if joined_3p else 1)
+            modified_offsets = set(domain.deletions) | {offset for offset, _ in domain.insertions}
+            bases_before = _num_bases_before_each_offset(domain)
+            for k in range(1, domain.end - domain.start):
+                # the nick is between offset and offset - 1, after the first k offsets of the domain from its 5' end
+                offset = domain.start + k if domain.forward else domain.end - k
+                if (
+                    first <= bases_before[k] <= last
+                    and offset not in modified_offsets
+                    and offset - 1 not in modified_offsets
+                ):
+                    nicks.append(
+                        _PossibleNick(domain.helix, offset, domain.forward, num_bases_before + bases_before[k])
+                    )
+        num_bases_before += length
+    return nicks
+
+
+def _autobreak_shortest_path(
+    first: int,
+    last: int,
+    pieces_from: Callable[[int], list[_AutobreakPiece]],
+    cost_to_beat: tuple[float, int] | None = None,
+) -> tuple[tuple[float, int], list[int]] | None:
+    """Finds the cheapest way from node `first` to node `last`, where `pieces_from` gives the edges that start at a node.
+    Returns the cost, and the nodes in between, or None if there is no way that is cheaper than `cost_to_beat`.
+    The second number of a cost decides ties of the first."""
+    num_nodes = last - first + 1
+    # for each node, counted from `first`: the lowest cost to get there, and the node before it
+    costs: list[float] = [math.inf] * num_nodes
+    ties = [0] * num_nodes
+    nodes_before = [-1] * num_nodes
+    costs[0] = 0
+    limit = math.inf if cost_to_beat is None else cost_to_beat[0]
+    for node in range(num_nodes - 1):
+        cost = costs[node]
+        if cost == math.inf or cost > limit:
+            continue
+        tie = ties[node]
+        for num_nodes_ahead, piece_cost, piece_tie in pieces_from(first + node):
+            next_node = node + num_nodes_ahead
+            if next_node >= num_nodes:
+                break
+            new_cost = cost + piece_cost
+            old_cost = costs[next_node]
+            if new_cost < old_cost or (new_cost == old_cost and tie + piece_tie < ties[next_node]):
+                costs[next_node] = new_cost
+                ties[next_node] = tie + piece_tie
+                nodes_before[next_node] = node
+
+    total_cost = costs[-1], ties[-1]
+    if total_cost[0] == math.inf or (cost_to_beat is not None and total_cost >= cost_to_beat):
+        return None
+    nodes_between = []
+    node = nodes_before[-1]
+    while node > 0:
+        nodes_between.append(first + node)
+        node = nodes_before[node]
+    return total_cost, nodes_between[::-1]
+
+
+def _num_bases_before_each_offset(domain: Domain) -> list[int]:
+    """Returns the number of bases before each offset of `domain`, from 5' to 3', and then the number of all bases."""
+    num_bases = [1] * (domain.end - domain.start)
+    for offset in domain.deletions:
+        num_bases[offset - domain.start] = 0
+    for offset, insertion_length in domain.insertions:
+        num_bases[offset - domain.start] += insertion_length
+    if not domain.forward:
+        num_bases.reverse()
+    return list(itertools.accumulate(num_bases, initial=0))
+
+
+class _ThermodynamicModel:
+    """Free energies, in kcal/mol, of a staple that binds to a scaffold.
+
+    The model and its parameters are those of pyOrigamiBreak (https://github.com/douglaslab/pyOrigamiBreak), by
+    Tural Aksel, Erik J. Navarro, Nicholas Fong, and Shawn M. Douglas; see LICENSE-pyOrigamiBreak.txt. It is described in
+    "Design principles for accurate folding of DNA origami", https://doi.org/10.1073/pnas.2406769121.
+
+    Differences from pyOrigamiBreak:
+
+    - Where the DNA sequence of the scaffold is not known, this uses the average over all bases, not a random sequence.
+    - A design can have several scaffolds. A staple that goes from one to another has to find the second one as it did
+      the first one.
+    - The middle of a part of a staple is not rounded to a whole base.
+
+    This is a port of src/reducers/stapleEnergy.ts of https://github.com/UC-Davis-molecular-computing/scadnano2.
+    """
+
+    gas_constant = 8.31447 / 4184  # kcal/(mol K)
+    temperature = 273.15 + 50  # K; origamis fold near this temperature
+    rt = gas_constant * temperature
+
+    # mol/l
+    scaffold_concentration = 10e-9
+    staple_concentration = 100e-9
+    magnesium_concentration = 12.5e-3
+    tris_concentration = 40e-3
+
+    # for the staple to find the scaffold
+    binding = -rt * math.log(staple_concentration - 0.5 * scaffold_concentration)
+
+    @classmethod
+    def free_energy(cls, enthalpy: float, entropy: float) -> float:
+        """`enthalpy` is in kcal/mol, and `entropy` in cal/(mol K)"""
+        return enthalpy - cls.temperature * entropy / 1000
+
+    @classmethod
+    @functools.cache
+    def initiation(cls) -> float:
+        return cls.free_energy(0.2, -5.7)
+
+    @classmethod
+    @functools.cache
+    def terminal(cls, base: str) -> float:
+        """for `base` at an end of a duplex; any symbol other than A, C, G, T means that the base is not known"""
+        terminal_at = cls.free_energy(2.2, 6.9)
+        bases = base if base in "ACGT" else "ACGT"
+        return sum(terminal_at if b in "AT" else 0.0 for b in bases) / len(bases)
+
+    @classmethod
+    @functools.cache
+    def stack(cls, base1: str, base2: str) -> float:
+        """for two consecutive base pairs, where `base1` and `base2` are consecutive bases of one strand, from 5' to 3';
+        any symbol other than A, C, G, T means that the base is not known"""
+        # (enthalpy, entropy) in 1 M of salt, from SantaLucia and Hicks 2004,
+        # https://doi.org/10.1146/annurev.biophys.32.110601.141800
+        nearest_neighbors = {
+            "AA": (-7.6, -21.3),
+            "AT": (-7.2, -20.4),
+            "TA": (-7.2, -21.3),
+            "CA": (-8.5, -22.7),
+            "GT": (-8.4, -22.4),
+            "CT": (-7.8, -21.0),
+            "GA": (-8.2, -22.2),
+            "CG": (-10.6, -27.2),
+            "GC": (-9.8, -24.4),
+            "GG": (-8.0, -19.9),
+        }
+        # correction for the salt in the folding buffer, from Dunn et al. 2015, https://doi.org/10.1038/nature14860
+        salt_entropy = 0.368 * math.log(0.5 * cls.tris_concentration + 3.3 * math.sqrt(cls.magnesium_concentration))
+        energies = []
+        for b1 in base1 if base1 in "ACGT" else "ACGT":
+            for b2 in base2 if base2 in "ACGT" else "ACGT":
+                pair = b1 + b2
+                enthalpy, entropy = nearest_neighbors[pair if pair in nearest_neighbors else rc(pair)]
+                energies.append(cls.free_energy(enthalpy, entropy))
+        return cls.free_energy(0, salt_entropy) + sum(energies) / len(energies)
+
+    @classmethod
+    @functools.cache
+    def loop(cls, num_bases: float) -> float:
+        """for bringing two places of the scaffold together that are `num_bases` apart, also from Dunn et al. 2015"""
+        contour_length = 0.6 * num_bases  # nm
+        persistence_length = 0.9  # nm
+        # mean squared distance between the ends of a flexible chain, in nm^2
+        mean_squared_distance = (
+            2
+            * persistence_length
+            * contour_length
+            * (1 - persistence_length / contour_length * (1 - math.exp(-contour_length / persistence_length)))
+        )
+        # effective concentration of one end near the other, in mol/l
+        concentration = (3 / (2 * math.pi * mean_squared_distance * 1e-18)) ** 1.5 / 6.02e23 / 1000
+        return -cls.rt * math.log(concentration)
+
+
+@dataclass
+class _BoundPart:
+    """Consecutive bases of a staple that bind to consecutive bases of a scaffold, without a crossover of either."""
+
+    start: int  # index in the staple of the first base
+    end: int  # index in the staple after the last base
+    scaffold: Strand
+    scaffold_position: (
+        int  # index in the scaffold of the base that `start` binds to; the next one binds to one before it
+    )
+
+
+class _ScaffoldBinding:
+    """How strongly strands of `design` bind to its scaffolds. Not valid anymore after `design` changes."""
+
+    def __init__(self, design: Design) -> None:
+        # for each helix, each domain of a scaffold on it, the scaffold, and the index in it where the domain starts
+        self.scaffold_domains: dict[int, list[tuple[Domain, Strand, int]]] = defaultdict(list)
+        # DNA sequence and number of bases of each scaffold, by its id
+        self.sequences: dict[int, str] = {}
+        self.lengths: dict[int, int] = {}
+        for strand in design.strands:
+            if strand.is_scaffold:
+                start = 0
+                sequence = ""
+                for domain in strand.domains:
+                    if isinstance(domain, Domain):
+                        self.scaffold_domains[domain.helix].append((domain, strand, start))
+                    length = domain.dna_length()
+                    start += length
+                    sequence += (domain.dna_sequence or "").upper().ljust(length, DNA_base_wildcard)
+                self.sequences[id(strand)] = sequence
+                self.lengths[id(strand)] = start
+
+    def _bound_parts(self, strand: Strand) -> tuple[list[_BoundPart], list[str]]:
+        """Returns the parts of `strand` that are bound to a scaffold, from 5' to 3', and for each base of `strand`, the
+        base of the scaffold that it binds to"""
+        parts: list[_BoundPart] = []
+        bases = [DNA_base_wildcard] * strand.dna_length()
+        domain_start = 0
+        for domain in strand.domains:
+            if isinstance(domain, Domain):
+                parts_of_domain = []
+                num_before = _num_bases_before_each_offset(domain)
+                for scaffold_domain, scaffold, scaffold_domain_start in self.scaffold_domains[domain.helix]:
+                    left = max(domain.start, scaffold_domain.start)
+                    right = min(domain.end, scaffold_domain.end)
+                    if scaffold is strand or scaffold_domain.forward == domain.forward or left >= right:
+                        continue
+                    scaffold_num_before = _num_bases_before_each_offset(scaffold_domain)
+                    sequence = self.sequences[id(scaffold)]
+                    part: _BoundPart | None = None
+                    for offset in range(left, right) if domain.forward else range(right - 1, left - 1, -1):
+                        if domain.forward:
+                            i, j = offset - domain.start, scaffold_domain.end - 1 - offset
+                        else:
+                            i, j = domain.end - 1 - offset, offset - scaffold_domain.start
+                        num_bases = num_before[i + 1] - num_before[i]
+                        if num_bases != scaffold_num_before[j + 1] - scaffold_num_before[j]:
+                            # insertion or deletion in only one of the strands; the bases here are not bound
+                            part = None
+                            continue
+                        if num_bases == 0:
+                            continue
+                        start = domain_start + num_before[i]
+                        scaffold_position = scaffold_domain_start + scaffold_num_before[j + 1] - 1
+                        for b in range(num_bases):
+                            bases[start + b] = sequence[scaffold_position - b]
+                        if part is None:
+                            part = _BoundPart(start, start, scaffold, scaffold_position)
+                            parts_of_domain.append(part)
+                        part.end = start + num_bases
+                parts.extend(sorted(parts_of_domain, key=lambda part: part.start))
+            domain_start += domain.dna_length()
+        return parts, bases
+
+    def neg_log_probability(self, strand: Strand) -> _NegLogProbability | None:
+        """Returns a function that computes -ln of the probability that a piece of `strand` is bound, given the number of
+        bases of `strand` before the piece, and the length of the piece. If `strand` is circular, the piece can go past
+        its end. Returns None if `strand` is not bound to a scaffold."""
+        model = _ThermodynamicModel
+        parts, bases = self._bound_parts(strand)
+        if len(parts) == 0:
+            return None
+        if strand.circular:
+            # twice around, for the pieces that go past the end
+            length = len(bases)
+            parts += [replace(part, start=part.start + length, end=part.end + length) for part in parts]
+            bases += bases
+
+        # Sum of the energies of all stacks up to each base. The bases are those of the scaffold, which goes the other way.
+        stacks = [0.0] + [model.stack(bases[i], bases[i - 1]) for i in range(1, len(bases))]
+        stacks = list(itertools.accumulate(stacks))
+        terminals = [model.terminal(base) for base in bases]
+        # index of the first part that ends after each base
+        first_part = []
+        p = 0
+        for i in range(len(bases)):
+            while p < len(parts) and parts[p].end <= i:
+                p += 1
+            first_part.append(p)
+
+        def neg_log_probability(piece_start: int, piece_length: int) -> float:
+            piece_end = piece_start + piece_length
+            energy = model.binding
+            scaffold_before: Strand | None = None
+            middle_before = 0.0
+            for p in range(first_part[piece_start], len(parts)):
+                part = parts[p]
+                if part.start >= piece_end:
+                    break
+                first = max(part.start, piece_start)
+                last = min(part.end, piece_end) - 1
+                energy += model.initiation() + stacks[last] - stacks[first] + terminals[first]
+                if last > first:
+                    energy += terminals[last]
+                middle = part.scaffold_position - (first + last) / 2 + part.start
+                if scaffold_before is part.scaffold:
+                    distance = abs(middle - middle_before)
+                    if part.scaffold.circular:
+                        distance = min(distance, self.lengths[id(part.scaffold)] - distance)
+                    energy += model.loop(distance)
+                elif scaffold_before is not None:
+                    energy += model.binding
+                scaffold_before = part.scaffold
+                middle_before = middle
+            # -ln(e^(-x) / (1 + e^(-x))), which is almost x if e^x is too large to compute
+            x = energy / model.rt
+            return x if x > 500 else math.log1p(math.exp(x))
+
+        return neg_log_probability
 
 
 def _find_index_pair_same_object(elts: list | dict) -> tuple | None:
