@@ -2076,6 +2076,234 @@ class TestWriteIdtPlateExcelFilePlateNames(unittest.TestCase):
         )
 
 
+class TestAutostaple(unittest.TestCase):
+    # issues #386, #387, #388
+
+    @staticmethod
+    def pair(
+        position0: tuple[int, int] = (4, 4),
+        position1: tuple[int, int] = (4, 5),
+        grid: sc.Grid = sc.square,
+        min_offset: int = 0,
+    ) -> sc.Design:
+        # Scaffold goes forward on helix 0. If helix 1 is below it on the square grid (the default), then the
+        # possible staple crossovers are at offsets 24, 56, 88, 120.
+        helices = [
+            sc.Helix(min_offset=min_offset, max_offset=128, grid_position=position)
+            for position in (position0, position1)
+        ]
+        return sc.Design(helices=helices, grid=grid)
+
+    def staples(self, design: sc.Design) -> list[str]:
+        # autostaples and returns each staple as its domains from 5' to 3', e.g., "1>24-56 0<24-56"
+        # circular ones start with "o" and are rotated to start at the alphabetically first domain
+        design.autostaple()
+        sc.Design.from_scadnano_json_str(design.to_json())  # raises exception if not legal
+        staples = []
+        for strand in design.strands:
+            if strand.is_scaffold:
+                continue
+            domains = [f"{d.helix}{'>' if d.forward else '<'}{d.start}-{d.end}" for d in strand.bound_domains()]
+            self.assertEqual(len(strand.domains), len(domains))
+            if strand.circular:
+                first = domains.index(min(domains))
+                domains = ["o"] + domains[first:] + domains[:first]
+            staples.append(" ".join(domains))
+        return sorted(staples)
+
+    def assert_complementary(self, design: sc.Design) -> None:
+        for helix in design.helices.values():
+            sequences = []
+            for is_scaffold in (True, False):
+                domains = sorted(
+                    (d for d in helix.domains if d.strand().is_scaffold == is_scaffold), key=lambda d: d.start
+                )
+                sequences.append("".join(d.dna_sequence if d.forward else d.dna_sequence[::-1] for d in domains))
+            self.assertEqual(sequences[1], sc.wc(sequences[0])[::-1])
+
+    def test_square_grid(self) -> None:
+        design = self.pair()
+        design.draw_strand(0, 0).to(64).cross(1).to(0).as_scaffold()
+        self.assertEqual(["0<56-64 1>56-64", "1>0-24 0<0-24", "o 0<24-56 1>24-56"], self.staples(design))
+
+    def test_crossovers_depend_on_direction_to_neighbor(self) -> None:
+        for grid, position1, expected in [
+            (sc.square, (5, 4), [32, 64, 96]),
+            (sc.square, (4, 5), [24, 56, 88, 120]),
+            (sc.square, (3, 4), [16, 48, 80, 112]),
+            (sc.square, (4, 3), [8, 40, 72, 104]),
+            (sc.square, (5, 5), []),
+            (sc.honeycomb, (5, 4), [7, 28, 49, 70, 91, 112]),
+            (sc.honeycomb, (4, 3), [14, 35, 56, 77, 98, 119]),
+            (sc.honeycomb, (3, 4), [21, 42, 63, 84, 105, 126]),
+            (sc.honeycomb, (4, 5), []),
+        ]:
+            with self.subTest(grid=grid, position1=position1):
+                design = self.pair(position1=position1, grid=grid)
+                design.draw_strand(0, 0).to(128).as_scaffold()
+                design.draw_strand(1, 128).to(0).as_scaffold()
+                design.autostaple()
+                starts = sorted(d.start for d in design.helices[0].domains if not d.strand().is_scaffold)
+                self.assertEqual([0] + expected, starts)
+
+    def test_scaffold_ends_at_staple_crossover(self) -> None:
+        # used to raise an exception for 24 and 25
+        for end, expected in [
+            (24, ["1>0-24 0<0-24"]),
+            (25, ["0<0-25", "1>0-25"]),
+            (26, ["0<0-26", "1>0-26"]),
+            (27, ["0<24-27 1>24-27", "1>0-24 0<0-24"]),
+        ]:
+            with self.subTest(end=end):
+                design = self.pair()
+                design.draw_strand(0, 0).to(end).cross(1).to(0).as_scaffold()
+                self.assertEqual(expected, self.staples(design))
+
+    def test_left_end_of_scaffold_is_not_a_crossover(self) -> None:
+        # offset 19 is where a crossover of the scaffold would be too close to the possible staple crossover at 24
+        for left in [18, 19, 20]:
+            with self.subTest(left=left):
+                design = self.pair()
+                design.draw_strand(0, left).to(64).as_scaffold()
+                design.draw_strand(1, 64).to(left).as_scaffold()
+                self.assertIn(f"1>{left}-24 0<{left}-24", self.staples(design))
+        design = self.pair()
+        design.draw_strand(1, 64).to(19).cross(0).to(64).as_scaffold()
+        self.assertEqual(["0<56-64 1>56-64", "1>19-56 0<19-56"], self.staples(design))
+
+    def test_has_crossover_at(self) -> None:
+        design = self.pair()
+        design.draw_strand(0, 10).extension_5p(3).to(20).cross(1).to(10).loopout(0, 5, offset=30).to(40).as_scaffold()
+        first, second, third = design.strands[0].bound_domains()
+        offsets = [[i for i in range(50) if domain.has_crossover_at(i)] for domain in (first, second, third)]
+        self.assertEqual([[19], [10, 19], [30]], offsets)
+
+    def test_insertions_deletions_and_dna(self) -> None:
+        design = self.pair()
+        builder = design.draw_strand(0, 0).to(64).with_deletions(20).with_insertions((30, 2))
+        builder.cross(1).to(0).with_deletions(40).with_insertions((10, 1)).as_scaffold()
+        sequence = "".join("ACGT"[(i * i + i // 4) % 4] for i in range(129))
+        builder.with_sequence(sequence)
+        design.autostaple()
+        domains = [d for strand in design.strands if not strand.is_scaffold for d in strand.bound_domains()]
+        self.assertCountEqual([(0, 20), (1, 40)], [(d.helix, deletion) for d in domains for deletion in d.deletions])
+        self.assertCountEqual(
+            [(0, (30, 2)), (1, (10, 1))], [(d.helix, insertion) for d in domains for insertion in d.insertions]
+        )
+        self.assert_complementary(design)
+        self.assertEqual(sequence, design.strands[0].dna_sequence)
+
+    def test_dna_at_negative_offsets(self) -> None:
+        design = self.pair(min_offset=-64)
+        design.draw_strand(0, -64).to(0).cross(1).to(-64).as_scaffold().with_sequence("AACAGATACC" * 12 + "TTGATTGA")
+        self.assertEqual(["0<-8-0 1>-8-0", "1>-64--40 0<-64--40", "o 0<-40--8 1>-40--8"], self.staples(design))
+        self.assert_complementary(design)
+
+    def test_scaffold_without_dna(self) -> None:
+        design = self.pair()
+        design.draw_strand(0, 0).to(64).cross(1).to(0).as_scaffold()
+        design.autostaple()
+        self.assertTrue(all(strand.dna_sequence is None for strand in design.strands))
+
+    def test_helices_without_scaffold_and_in_any_order(self) -> None:
+        helices = {idx: sc.Helix(max_offset=64, grid_position=(h, 0)) for h, idx in enumerate([7, 2, 5, 4])}
+        design = sc.Design(helices=helices, grid=sc.square)
+        design.draw_strand(7, 0).to(64).cross(2).to(0).as_scaffold()
+        design.draw_strand(5, 0).to(64)
+        self.assertEqual(["o 2>0-32 7<0-32", "o 2>32-64 7<32-64"], self.staples(design))
+
+    def test_helix_groups(self) -> None:
+        groups = {"a": sc.HelixGroup(grid=sc.square), "b": sc.HelixGroup(grid=sc.honeycomb)}
+        helices = [sc.Helix(max_offset=64, grid_position=(i % 2, 0), group="ab"[i // 2]) for i in range(4)]
+        design = sc.Design(helices=helices, groups=groups)
+        for helix in (0, 2):
+            design.draw_strand(helix, 0).to(64).cross(helix + 1).to(0).as_scaffold()
+        self.assertEqual(
+            [
+                "2<49-64 3>49-64",
+                "3>0-7 2<0-7",
+                "o 0<0-32 1>0-32",
+                "o 0<32-64 1>32-64",
+                "o 2<28-49 3>28-49",
+                "o 2<7-28 3>7-28",
+            ],
+            self.staples(design),
+        )
+
+    def test_loopouts_and_extensions(self) -> None:
+        design = self.pair()
+        design.draw_strand(0, 0).extension_5p(4).to(64).loopout(1, 5).to(0).as_scaffold().with_sequence(
+            "ACCGATTGA" * 15 + "AC"
+        )
+        design.draw_strand(0, 120).to(100).loopout(1, 3).to(120).extension_3p(5)
+        self.assertEqual(3, len(self.staples(design)))
+        self.assert_complementary(design)
+
+    def test_illegal_scaffolds(self) -> None:
+        design_no_scaffold = self.pair()
+        design_no_scaffold.draw_strand(0, 0).to(64)
+        design_hex = self.pair(grid=sc.Grid.hex)
+        design_hex.draw_strand(0, 0).to(64).as_scaffold()
+        design_both = self.pair()
+        design_both.draw_strand(0, 0).to(64).as_scaffold()
+        design_both.draw_strand(0, 64).to(0).as_scaffold()
+        design_honeycomb = self.pair((1, 0), (2, 0), sc.honeycomb)
+        design_honeycomb.draw_strand(0, 0).to(64).as_scaffold()
+        for design, message in [
+            (design_no_scaffold, "no scaffold"),
+            (design_hex, "only on a square or honeycomb grid"),
+            (design_both, "both directions on helix 0"),
+            (design_honeycomb, "helix 0, which is at"),
+        ]:
+            with self.subTest(message=message):
+                before = design.to_json()
+                with self.assertRaisesRegex(sc.IllegalDesignError, message):
+                    design.autostaple()
+                self.assertEqual(before, design.to_json())
+
+
+class TestNickKeepsDomainFields(unittest.TestCase):
+    # issue #417
+    COLOR = sc.Color(255, 0, 0)
+
+    def design(self, forward: bool) -> sc.Design:
+        design = sc.Design(helices=[sc.Helix(max_offset=32)], grid=sc.square)
+        start, end = (0, 32) if forward else (32, 0)
+        builder = design.draw_strand(0, start).to(end)
+        builder.with_domain_name("name").with_domain_label("label").with_domain_color(self.COLOR)
+        return design
+
+    def test_name_and_label_stay_at_5p_end_and_ligate_restores_them(self) -> None:
+        for forward in (True, False):
+            with self.subTest(forward=forward):
+                design = self.design(forward)
+                before = design.to_json()
+                design.add_nick(0, 16, forward, new_color=False)
+                domain_5p, domain_3p = (strand.domains[0] for strand in design.strands)
+                self.assertEqual(0 if forward else 31, domain_5p.offset_5p())
+                self.assertEqual(("name", "label", self.COLOR), (domain_5p.name, domain_5p.label, domain_5p.color))
+                self.assertEqual((None, None, self.COLOR), (domain_3p.name, domain_3p.label, domain_3p.color))
+                design.ligate(0, 16, forward)
+                self.assertEqual(before, design.to_json())
+
+
+class TestOverlapAtNegativeOffsets(unittest.TestCase):
+    # issue #418
+    def test_assign_dna_complement(self) -> None:
+        design = sc.Design(helices=[sc.Helix(min_offset=-32, max_offset=32)], grid=sc.square)
+        design.draw_strand(0, -20).to(-10)
+        design.draw_strand(0, -10).to(-20)
+        design.assign_dna(design.strands[0], "ACGTACGTAA")
+        self.assertEqual("TTACGTACGT", design.strands[1].dna_sequence)
+
+    def test_overlaps(self) -> None:
+        for start, expected in [(-15, True), (-10, False), (-25, True), (-30, False)]:
+            with self.subTest(start=start):
+                domain = sc.Domain(0, True, -20, -10)
+                self.assertEqual(expected, domain.overlaps(sc.Domain(0, False, start, start + 10)))
+                self.assertEqual(expected, domain.overlaps_illegally(sc.Domain(0, True, start, start + 10)))
+
+
 class TestAutobreak(unittest.TestCase):
     # issues #414 and #303
 
