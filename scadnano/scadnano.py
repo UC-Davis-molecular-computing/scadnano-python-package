@@ -4207,7 +4207,6 @@ class Strand(_JSONSerializable):
     """
 
     # not serialized; efficient way to see a list of all domains on a given helix on this strand
-    _helix_idx_domain_map: dict[int, list[Domain]] = field(init=False, repr=False, compare=False, default_factory=dict)
 
     def __init__(
         self,
@@ -4221,7 +4220,6 @@ class Strand(_JSONSerializable):
         modifications_int: dict[int, ModificationInternal] | None = None,
         name: str | None = None,
         label: str | None = None,
-        _helix_idx_domain_map: dict[int, list[Domain]] | None = None,
         dna_sequence: str | None = None,
     ):
         self.domains = domains
@@ -4234,7 +4232,6 @@ class Strand(_JSONSerializable):
         self.modifications_int = modifications_int if modifications_int is not None else dict()
         self.name = name
         self.label = label
-        self._helix_idx_domain_map = _helix_idx_domain_map if _helix_idx_domain_map is not None else defaultdict(list)
         if dna_sequence is not None:
             self.set_dna_sequence(dna_sequence)
         self.__post_init__()
@@ -4434,10 +4431,6 @@ class Strand(_JSONSerializable):
             or has an :any:`Extension` not as the first or last element of `domains`.
         """
         self.domains = domains if isinstance(domains, list) else list(domains)
-
-        for domain in self.domains:
-            if isinstance(domain, Domain):
-                self._helix_idx_domain_map[domain.helix].append(domain)
 
         for domain in self.domains:
             domain._parent_strand = self
@@ -4704,14 +4697,17 @@ class Strand(_JSONSerializable):
                 wildcards = DNA_base_wildcard * domain.dna_length()
                 strand_complement_builder.append(wildcards)
 
+        helix_idx_to_domains_other: dict[int, list[Domain]] = defaultdict(list)
+        for domain_other in other.bound_domains():
+            helix_idx_to_domains_other[domain_other.helix].append(domain_other)
+
         for domain_idx, domain_self in enumerate(self.domains):
             if isinstance(domain_self, (Loopout, Extension)):
                 domain_self_dna_sequence = DNA_base_wildcard * domain_self.dna_length()
             else:
                 helix = domain_self.helix
 
-                # for helix, domains_on_helix_self in self._helix_idx_domain_map.items():
-                domains_on_helix_other = other._helix_idx_domain_map[helix]
+                domains_on_helix_other = helix_idx_to_domains_other[helix]
                 # for domain_self in domains_on_helix_self:
                 overlaps = []
                 for domain_other in domains_on_helix_other:
@@ -4791,15 +4787,11 @@ class Strand(_JSONSerializable):
         # Only intended to be called by Design.insert_domain
         self.domains.insert(order, domain)
         domain._parent_strand = self
-        if isinstance(domain, Domain):
-            self._helix_idx_domain_map[domain.helix].append(domain)
 
     def remove_domain(self, domain: Domain | Loopout | Extension) -> None:
         # Only intended to be called by Design.remove_domain
         self.domains.remove(domain)
         domain._parent_strand = None
-        if isinstance(domain, Domain):
-            self._helix_idx_domain_map[domain.helix].remove(domain)
 
     def dna_index_start_domain(self, domain: Domain | Loopout | Extension) -> int:
         """
@@ -9259,9 +9251,6 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             end=dom_right.end,
             deletions=dom_left.deletions + dom_right.deletions,
             insertions=dom_left.insertions + dom_right.insertions,
-            name=dom_left.name if dom_left.name is not None else dom_right.name,
-            label=dom_left.label if dom_left.label is not None else dom_right.label,
-            color=dom_left.color if dom_left.color is not None else dom_right.color,
         )
 
         # normalize 5'/3' distinction; below refers to which Strand has the 5'/3' end that will be ligated
@@ -9290,6 +9279,11 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             dom_3p = dom_left
             strand_5p = strand_right
             strand_3p = strand_left
+
+        # as with the fields of the strands, prefer those of the domain with the 5' end of dom_new
+        dom_new.name = dom_3p.name if dom_3p.name is not None else dom_5p.name
+        dom_new.label = dom_3p.label if dom_3p.label is not None else dom_5p.label
+        dom_new.color = dom_3p.color if dom_3p.color is not None else dom_5p.color
 
         if strand_5p.domains[0] != dom_5p:
             raise IllegalDesignError(

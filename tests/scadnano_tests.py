@@ -2239,6 +2239,13 @@ class TestAutostaple(unittest.TestCase):
         self.assertEqual(3, len(self.staples(design)))
         self.assert_complementary(design)
 
+    def test_circular_scaffold_with_dna_after_nick(self) -> None:
+        design = self.pair()
+        design.draw_strand(0, 0).to(64).cross(1).to(0).as_circular().as_scaffold().with_sequence("ACGT" * 32)
+        design.add_nick(0, 40, True)
+        self.assertEqual(3, len(self.staples(design)))
+        self.assert_complementary(design)
+
     def test_illegal_scaffolds(self) -> None:
         design_no_scaffold = self.pair()
         design_no_scaffold.draw_strand(0, 0).to(64)
@@ -2285,6 +2292,30 @@ class TestNickKeepsDomainFields(unittest.TestCase):
                 self.assertEqual((None, None, self.COLOR), (domain_3p.name, domain_3p.label, domain_3p.color))
                 design.ligate(0, 16, forward)
                 self.assertEqual(before, design.to_json())
+
+    def test_ligate_prefers_domain_at_5p_end(self) -> None:
+        for forward in (True, False):
+            with self.subTest(forward=forward):
+                design = sc.Design(helices=[sc.Helix(max_offset=32)], grid=sc.square)
+                first, second = (0, 32) if forward else (32, 0)
+                design.draw_strand(0, first).to(16).with_domain_name("5p").with_domain_label("label 5p")
+                design.draw_strand(0, 16).to(second).with_domain_name("3p").with_domain_label("label 3p")
+                design.ligate(0, 16, forward)
+                domain = design.strands[0].domains[0]
+                self.assertEqual(("5p", "label 5p"), (domain.name, domain.label))
+
+    def test_assign_dna_to_nicked_circular_strand(self) -> None:
+        # used to raise an exception because the strand still looked like it had the domain that was nicked
+        design = sc.Design(helices=[sc.Helix(max_offset=64) for _ in range(2)], grid=sc.square)
+        design.draw_strand(0, 0).to(64).cross(1).to(0).as_scaffold()
+        staple = design.draw_strand(1, 24).to(56).cross(0).to(24).as_circular().strand
+        design.add_nick(1, 40, True)
+        design.assign_dna(staple, "ACGT" * 16)
+        # the scaffold is bound to the staple at offsets 24 to 56 on both helices
+        for domain in design.strands[0].bound_domains():
+            self.assertEqual("?" * 24, domain.dna_sequence_in(0, 23))
+            self.assertEqual("?" * 8, domain.dna_sequence_in(56, 63))
+            self.assertEqual("ACGT" * 8, domain.dna_sequence_in(24, 55))
 
 
 class TestOverlapAtNegativeOffsets(unittest.TestCase):
