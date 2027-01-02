@@ -5,6 +5,85 @@ This file is generated automatically from the project's
 by [changelog-from-release](https://github.com/rhysd/changelog-from-release).
 Do not edit it manually; edit the release notes instead.
 
+<a id="v1.1.0"></a>
+## [v1.1.0](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v1.1.0) - 2027-01-02
+
+Version 1.1.0 adds autobreak and an estimate of how likely an origami is to fold correctly, and fixes autostaple. It also fixes many bugs in reading and exporting designs. The file format is unchanged.
+
+## New features
+
+- `Design.autobreak` cuts long staples, such as those made by `Design.autostaple`, into staples of a usable length. By default it chooses the cuts so that the staples bind as strongly as possible; `method='length'` aims for a target length instead. It works like autobreak in the beta of version 2 of the web interface ([#414](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/414)).
+- `Design.log_probability_folded` estimates the probability that all staples of an origami are bound, and `Design.log_probability_bound` does this for one strand. Both return the natural logarithm of the probability. The model is from [Aksel et al. 2024](https://doi.org/10.1073/pnas.2406769121) ([#303](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/303)).
+
+```python
+design.autostaple()
+uncut = design.autobreak()  # returns strands that could not be cut into allowed lengths
+print(design.log_probability_folded())
+```
+
+## Behavior changes
+
+- Reading a design now raises `IllegalDesignError` for some mistakes that were accepted before, or that silently dropped data:
+  - an extension on a circular strand, or with negative length ([#409](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/409))
+  - an internal modification at an offset that is not on its strand ([#410](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/410))
+  - a modification that is not listed in the design ([#411](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/411))
+- `Design.add_nick` on a scaffold now keeps both parts as scaffolds. Previously both became staples ([#414](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/414)).
+- `Design.add_nick` keeps the name and label of the domain it cuts, on the part with the 5' end, and the color on both parts. `Design.ligate` keeps them too, and if both domains have a name or label, it always uses those of the domain at the 5' end ([#417](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/417)).
+- Exporting a strand that is at only one offset to cadnano v2 now raises a `ValueError`, since the format cannot represent it ([#374](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/374)).
+
+## Bug fixes
+
+### Autostaple
+- Staples get the complement of the scaffold's DNA. Previously they got the scaffold's own bases ([#386](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/386)).
+- It no longer fails if the scaffold has no DNA or ends at a staple crossover, or if the design has helices without scaffold, loopouts, extensions, or helix groups ([#387](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/387)).
+- Staples get the insertions of the scaffold, and crossovers near the left end of the scaffold are no longer left out ([#388](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/388)).
+
+### DNA sequences
+- `Design.assign_dna` now assigns the complement to strands bound at negative offsets ([#418](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/418)), and no longer fails after nicking a circular strand.
+- `Design.add_nick` no longer fails on a strand with DNA if the nick is at offset 0 or a negative offset.
+
+### Reading files
+- Files with `helices_view_order` whose helices have no `idx` can be read ([#393](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/393)).
+- Files with domains at negative offsets and no `min_offset` can be read ([#394](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/394)).
+- Files from before version 0.7.0 without a `grid` use the square grid ([#405](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/405)).
+
+### Exporting
+- oxView export no longer fails if there is a deletion or insertion at the leftmost offset where two domains are bound ([#372](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/372)).
+- oxDNA and oxView export write unknown bases as `T` ([#377](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/377)), no longer fail for helices without `max_offset` ([#395](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/395)), and orient the bases of loopouts and 3' extensions correctly ([#397](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/397)). Black strands are black in oxView ([#391](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/391)).
+- cadnano v2 import and export keep the colors of scaffolds ([#406](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/406)) and circular staples ([#396](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/396)), and domains of one base are exported correctly ([#374](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/374)).
+- `write_idt_plate_excel_file` no longer adds an empty plate if the strands exactly fill the plates ([#376](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/376)).
+
+## Version numbers
+
+From this release on, the package follows [semantic versioning](https://semver.org/), and its version numbers are independent of those of the web interface.
+
+## Commits
+
+- b41c659: Merge pull request [#420](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/420) from UC-Davis-molecular-computing/dev (David Doty)
+- 95d0f57: bump version to 1.1.0 (David Doty)
+- aa1cc32: Merge pull request [#419](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/419) from UC-Davis-molecular-computing/386-387-388-fix-autostaple (David Doty)
+- 48dea83: fix assigning DNA to strands bound to a circular strand that was nicked, and prefer the domain at the 5' end in ligate (David Doty)
+- f4055dc: fixes [#386](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/386), fixes [#387](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/387), fixes [#388](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/388), fixes [#417](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/417), fixes [#418](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/418); rewrite autostaple, keep domain fields in add_nick and ligate, and find overlaps at negative offsets (David Doty)
+- 3bf7190: Merge pull request [#416](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/416) from UC-Davis-molecular-computing/414-implement-autobreak (David Doty)
+- b7d9233: Merge pull request [#415](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/415) from UC-Davis-molecular-computing/374-export-one-base-domains-to-cadnano (David Doty)
+- f011871: say that the strand is at only one offset, since it can have more bases by an insertion (David Doty)
+- 8e9c998: fix autobreak of short circular strands, and of strands with DNA at negative offsets (David Doty)
+- cb7d12a: fixes [#414](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/414), fixes [#303](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/303); implement autobreak and estimate the probability that an origami folds correctly (David Doty)
+- 9b27b1a: export domains of one base to cadnano v2 correctly, and refuse a strand of only one base ([#374](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/374)) (David Doty)
+- cb28a5c: Merge pull request [#413](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/413) from UC-Davis-molecular-computing/409-410-411-refuse-illegal-strands-when-reading-a-design (David Doty)
+- 4f21be0: fixes [#409](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/409), fixes [#410](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/410), fixes [#411](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/411); refuse illegal extensions and modifications when reading a design (David Doty)
+- 40db3f4: Merge pull request [#412](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/412) from UC-Davis-molecular-computing/372-376-377-391-393-397-405-406-fix-reading-and-exporting-designs (David Doty)
+- e2bd06e: fixes [#372](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/372), fixes [#376](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/376), fixes [#377](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/377), fixes [#391](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/391), fixes [#393](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/393), fixes [#394](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/394), fixes [#395](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/395), fixes [#396](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/396), fixes [#397](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/397), fixes [#405](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/405), fixes [#406](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/406); fix reading of some design files, and oxDNA, oxView, cadnano, and IDT plate export (David Doty)
+- a9d98e6: Merge pull request [#392](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/392) from UC-Davis-molecular-computing/independent-version-numbers (David Doty)
+- 769a97f: docs: follow semantic versioning, independently of the web interface (David Doty)
+- 2951a9a: Merge pull request [#390](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/issues/390) from UC-Davis-molecular-computing/main (David Doty)
+- d706ff7: update CHANGELOG.md for release v1.0.1 (dave-doty)
+
+
+
+[Changes][v1.1.0]
+
+
 <a id="v1.0.1"></a>
 ## [v1.0.1](https://github.com/UC-Davis-molecular-computing/scadnano-python-package/releases/tag/v1.0.1) - 2026-12-31
 
@@ -1934,6 +2013,7 @@ See https://github.com/UC-Davis-molecular-computing/scadnano/blob/master/README.
 [Changes][v0.5.0]
 
 
+[v1.1.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v1.0.1...v1.1.0
 [v1.0.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v1.0.0...v1.0.1
 [v1.0.0]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.1...v1.0.0
 [v0.22.1]: https://github.com/UC-Davis-molecular-computing/scadnano-python-package/compare/v0.22.0...v0.22.1
