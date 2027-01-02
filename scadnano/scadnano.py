@@ -2665,7 +2665,7 @@ class Domain(_JSONSerializable):
         has nonempty intersection with those of `other`,
         and they appear on the same helix,
         and they point in opposite directions."""  # noqa (suppress PEP warning)
-        return self.forward == (not other.forward) and self.compute_overlap(other)[0] >= 0
+        return self.forward == (not other.forward) and self._intersects(other)
 
     def find_overlapping_ranges(self, domains: list[Domain]) -> Generator[Domain, Any, None]:
         """
@@ -2778,26 +2778,24 @@ class Domain(_JSONSerializable):
 
     def has_crossover_at(self, idx: int) -> bool:
         """
-        An xover is necessarily at an enpoint of a strand
+        Indicates whether this :any:`Domain` has a crossover (or loopout) at offset `idx`, i.e., whether `idx`
+        is the first or last offset of this :any:`Domain` and its :any:`Strand` continues from there to
+        another :any:`Domain`.
 
         NOTE: This is translated from cadnano2's hasXoverAt (strand.py)
         https://github.com/douglaslab/cadnano2/blob/239ecc851407b64b44a8a4bdecdd5eb4848868f5/cadnano2/model/strand.py#L472C1-L482C14
         """
+        strand = self.strand()
+        order = next(i for i, domain in enumerate(strand.domains) if domain is self)
 
-        # In strand.py of cadnano2, it has the stuff commented out below.
-        # Check every strand, every domain, and if isinstance domain is true, that it is not an extension or loopout
+        def continues_at(neighbor: int) -> bool:
+            if strand.circular:
+                return True
+            return 0 <= neighbor < len(strand.domains) and not isinstance(strand.domains[neighbor], Extension)
 
-        # Base case, because "crossovers are *necessarily* at an enpoint of a strand"
-        if self.start == idx or self.end == idx:
-            return True
-
-        if self.is_5p_domain():
-            return self.offset_3p() == idx and self.strand().has_multiple_bound_domains()
-            # will have xover if idx is 3prime end
-            # cadnano represents xovers as some kind of object.
-            # This is true as long as there is some domain on the same strand
-        # if domain.is_3p_domain():
-        return self.offset_5p() == idx and self.strand().has_multiple_bound_domains()
+        return (idx == self.offset_5p() and continues_at(order - 1)) or (
+            idx == self.offset_3p() and continues_at(order + 1)
+        )
 
     def is5to3(self) -> bool:
         isScaf = self.strand().is_scaffold
@@ -2815,7 +2813,12 @@ class Domain(_JSONSerializable):
         has nonempty intersection with those of `other`,
         and they appear on the same helix,
         and they point in the same direction."""  # noqa (suppress PEP warning)
-        return self.forward == other.forward and self.compute_overlap(other)[0] >= 0
+        return self.forward == other.forward and self._intersects(other)
+
+    def _intersects(self, other: Domain) -> bool:
+        # the start of the overlap cannot be compared to 0, since offsets can be negative
+        overlap_start, overlap_end = self.compute_overlap(other)
+        return overlap_start < overlap_end
 
     def compute_overlap(self, other: Domain) -> tuple[int, int]:
         """Return [left,right) offset indicating overlap between this Domain and `other`.
@@ -4204,7 +4207,6 @@ class Strand(_JSONSerializable):
     """
 
     # not serialized; efficient way to see a list of all domains on a given helix on this strand
-    _helix_idx_domain_map: dict[int, list[Domain]] = field(init=False, repr=False, compare=False, default_factory=dict)
 
     def __init__(
         self,
@@ -4218,7 +4220,6 @@ class Strand(_JSONSerializable):
         modifications_int: dict[int, ModificationInternal] | None = None,
         name: str | None = None,
         label: str | None = None,
-        _helix_idx_domain_map: dict[int, list[Domain]] | None = None,
         dna_sequence: str | None = None,
     ):
         self.domains = domains
@@ -4231,7 +4232,6 @@ class Strand(_JSONSerializable):
         self.modifications_int = modifications_int if modifications_int is not None else dict()
         self.name = name
         self.label = label
-        self._helix_idx_domain_map = _helix_idx_domain_map if _helix_idx_domain_map is not None else defaultdict(list)
         if dna_sequence is not None:
             self.set_dna_sequence(dna_sequence)
         self.__post_init__()
@@ -4431,10 +4431,6 @@ class Strand(_JSONSerializable):
             or has an :any:`Extension` not as the first or last element of `domains`.
         """
         self.domains = domains if isinstance(domains, list) else list(domains)
-
-        for domain in self.domains:
-            if isinstance(domain, Domain):
-                self._helix_idx_domain_map[domain.helix].append(domain)
 
         for domain in self.domains:
             domain._parent_strand = self
@@ -4701,14 +4697,17 @@ class Strand(_JSONSerializable):
                 wildcards = DNA_base_wildcard * domain.dna_length()
                 strand_complement_builder.append(wildcards)
 
+        helix_idx_to_domains_other: dict[int, list[Domain]] = defaultdict(list)
+        for domain_other in other.bound_domains():
+            helix_idx_to_domains_other[domain_other.helix].append(domain_other)
+
         for domain_idx, domain_self in enumerate(self.domains):
             if isinstance(domain_self, (Loopout, Extension)):
                 domain_self_dna_sequence = DNA_base_wildcard * domain_self.dna_length()
             else:
                 helix = domain_self.helix
 
-                # for helix, domains_on_helix_self in self._helix_idx_domain_map.items():
-                domains_on_helix_other = other._helix_idx_domain_map[helix]
+                domains_on_helix_other = helix_idx_to_domains_other[helix]
                 # for domain_self in domains_on_helix_self:
                 overlaps = []
                 for domain_other in domains_on_helix_other:
@@ -4788,15 +4787,11 @@ class Strand(_JSONSerializable):
         # Only intended to be called by Design.insert_domain
         self.domains.insert(order, domain)
         domain._parent_strand = self
-        if isinstance(domain, Domain):
-            self._helix_idx_domain_map[domain.helix].append(domain)
 
     def remove_domain(self, domain: Domain | Loopout | Extension) -> None:
         # Only intended to be called by Design.remove_domain
         self.domains.remove(domain)
         domain._parent_strand = None
-        if isinstance(domain, Domain):
-            self._helix_idx_domain_map[domain.helix].remove(domain)
 
     def dna_index_start_domain(self, domain: Domain | Loopout | Extension) -> int:
         """
@@ -9040,6 +9035,10 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
         # covers its offset. They must be carried over: they change Domain.dna_length(), so dropping them
         # would misalign the DNA sequence and the internal modification indices with the bases they
         # describe. (ligate likewise unions them back together.)
+        # The name and label identify a single domain, so like those of the strand, they go to the one
+        # keeping the 5' end.
+        name_left, name_right = (domain_to_remove.name, None) if forward else (None, domain_to_remove.name)
+        label_left, label_right = (domain_to_remove.label, None) if forward else (None, domain_to_remove.label)
         domain_left: Domain = Domain(
             helix,
             forward,
@@ -9047,6 +9046,9 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             offset,
             deletions=[deletion for deletion in domain_to_remove.deletions if deletion < offset],
             insertions=[insertion for insertion in domain_to_remove.insertions if insertion[0] < offset],
+            name=name_left,
+            label=label_left,
+            color=domain_to_remove.color,
         )
         domain_right: Domain = Domain(
             helix,
@@ -9055,6 +9057,9 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             domain_to_remove.end,
             deletions=[deletion for deletion in domain_to_remove.deletions if deletion >= offset],
             insertions=[insertion for insertion in domain_to_remove.insertions if insertion[0] >= offset],
+            name=name_right,
+            label=label_right,
+            color=domain_to_remove.color,
         )
 
         # "before" and "after" mean in the 5' --> 3' direction, i.e., if a reverse domain:
@@ -9246,8 +9251,6 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             end=dom_right.end,
             deletions=dom_left.deletions + dom_right.deletions,
             insertions=dom_left.insertions + dom_right.insertions,
-            name=dom_left.name,
-            label=dom_left.label,
         )
 
         # normalize 5'/3' distinction; below refers to which Strand has the 5'/3' end that will be ligated
@@ -9276,6 +9279,11 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
             dom_3p = dom_left
             strand_5p = strand_right
             strand_3p = strand_left
+
+        # as with the fields of the strands, prefer those of the domain with the 5' end of dom_new
+        dom_new.name = dom_3p.name if dom_3p.name is not None else dom_5p.name
+        dom_new.label = dom_3p.label if dom_3p.label is not None else dom_5p.label
+        dom_new.color = dom_3p.color if dom_3p.color is not None else dom_5p.color
 
         if strand_5p.domains[0] != dom_5p:
             raise IllegalDesignError(
@@ -9971,18 +9979,6 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
 
         return ret
 
-    def _get_domain_at(self, domains: list[Domain], idx: int) -> Domain | None:
-        """
-        Gets the domain at the specific index given a list of domains.
-
-        :returns: The domain that overlaps with the index provider. None if no domain overlaps.
-        """
-        for domain in domains:
-            if domain.start <= idx < domain.end:
-                return domain
-
-        return None
-
     def assign_dna_sequence(self, strand: Strand, forward: bool, helix_idx: int) -> None:
         """
         Assigns the DNA sequence based on strand direction.
@@ -10002,208 +9998,172 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
         self.assign_dna(strand, sequence, False, None, False)
 
     def autostaple(self) -> None:
-        """Autostaple does the following:
-        1. Clear existing staple strands by iterating over each strand
-        and calling RemoveStrandCommand on each. The next strand to remove
-        is always at index 0.
-        2. Create temporary strands that span regions where scaffold is present.
-        3. Determine where actual strands will go based on strand overlap with
-        prexovers.
-        4. Delete temporary strands and create new strands.
+        """Replaces all staples (strands that are not scaffolds) by long ones along the whole scaffold,
+        with crossovers between neighboring helices wherever they fit. Most of these staples are too long
+        to order, and some are circular; use :meth:`Design.autobreak` to cut them into shorter ones.
 
-        NOTE: Translated from cadnano2's autostaple (part.py)
+        The new staples have the deletions and insertions of the scaffold, and the complement of its DNA
+        sequence if it has one.
+
+        Every helix with scaffold must be on a square or honeycomb grid, with the scaffold going in only one
+        direction on that helix. On a honeycomb grid, the scaffold must go forward on helices whose two grid
+        coordinates have an even sum, and in reverse on the others. Helices in different
+        :any:`HelixGroup`'s are not joined.
+
+        The staples cross over at the positions where cadnano2 puts them, if there is scaffold on both
+        helices, unless only one base would be left at an end of the scaffold, or a crossover of the
+        scaffold is too close.
+
+        NOTE: The rules for crossovers are those of cadnano2's autoStaple (part.py)
         https://github.com/douglaslab/cadnano2/blob/239ecc851407b64b44a8a4bdecdd5eb4848868f5/cadnano2/model/parts/part.py#L257C1-L407C14
+
+        :raises IllegalDesignError:
+            If the design has no scaffold, or the scaffold is not as described above. The design is not
+            changed in this case.
         """
+        scaffold = self._autostaple_find_scaffold()
+        pairs = self._autostaple_possible_crossovers(scaffold)
 
-        # Check if any strand anywhere has a loopout or extension
-        for strand in self.strands:
-            for domain in strand.domains:
-                if isinstance(domain, Loopout):
-                    raise ValueError(
-                        "Cannot check for crossover: strand contains a Loopout. "
-                        "The has_crossover_at method does not support strands with loopouts."
+        # Each staple domain starts at a stretch of scaffold or at one of the crossovers chosen here.
+        starts = {idx: {start for start, _ in on_helix.stretches} for idx, on_helix in scaffold.items()}
+        for helix_forward, helix_reverse, offsets in pairs:
+            for offset in offsets:
+                if self._autostaple_crossover_fits(scaffold[helix_forward], scaffold[helix_reverse], offset):
+                    starts[helix_forward].add(offset)
+                    starts[helix_reverse].add(offset)
+
+        domains: list[Domain] = []
+        domain_starting_at: dict[tuple[int, int], Domain] = {}
+        domain_ending_at: dict[tuple[int, int], Domain] = {}
+        for idx, on_helix in scaffold.items():
+            deletions = [deletion for domain in on_helix.domains for deletion in domain.deletions]
+            insertions = [insertion for domain in on_helix.domains for insertion in domain.insertions]
+            for stretch_start, stretch_end in on_helix.stretches:
+                boundaries = sorted(start for start in starts[idx] if stretch_start <= start < stretch_end)
+                boundaries.append(stretch_end)
+                for start, end in zip(boundaries, boundaries[1:]):
+                    domain = Domain(
+                        helix=idx,
+                        forward=not on_helix.forward,
+                        start=start,
+                        end=end,
+                        deletions=[deletion for deletion in deletions if start <= deletion < end],
+                        insertions=[insertion for insertion in insertions if start <= insertion[0] < end],
                     )
-                if isinstance(domain, Extension):
-                    raise ValueError(
-                        "Cannot check for crossover: strand contains an Extension. "
-                        "The has_crossover_at method does not support strands with extensions."
-                    )
-        # helix + offset for deletions
-        # We want to keep track of the original deletions
-        deletions = {}
-        for vhidx, vh in self.helices.items():
-            for domain in vh.domains:
-                deletions.setdefault(domain.helix, []).extend(domain.deletions)
+                    domains.append(domain)
+                    domain_starting_at[idx, start] = domain
+                    domain_ending_at[idx, end] = domain
 
-        epDict = {}  # keyed on StrandSet
+        # Join domains that meet at a possible crossover. This includes those where the scaffold ends on both
+        # helices just there. Staples go in reverse where the scaffold goes forward.
+        next_domain: dict[int, Domain] = {}  # keys are ids of domains, since domains are not hashable
+        ids_with_previous: set[int] = set()
+        for helix_forward, helix_reverse, offsets in pairs:
+            for offset in offsets:
+                for before, after in [
+                    (domain_ending_at.get((helix_reverse, offset)), domain_ending_at.get((helix_forward, offset))),
+                    (domain_starting_at.get((helix_forward, offset)), domain_starting_at.get((helix_reverse, offset))),
+                ]:
+                    if before is not None and after is not None:
+                        next_domain[id(before)] = after
+                        ids_with_previous.add(id(after))
 
-        # 1) Remove existing staple strands.
-        for s in list(self.strands):
-            if not s.is_scaffold:
-                self.remove_strand(s)
+        staples: list[Strand] = []
+        ids_done: set[int] = set()
+        # Domains with no previous one are first on a linear staple; those left after that are on circular ones.
+        for first in [domain for domain in domains if id(domain) not in ids_with_previous] + domains:
+            if id(first) in ids_done:
+                continue
+            staple_domains: list[Domain | Loopout | Extension] = []
+            current: Domain | None = first
+            while current is not None and id(current) not in ids_done:
+                ids_done.add(id(current))
+                staple_domains.append(current)
+                current = next_domain.get(id(current))
+            staples.append(Strand(domains=staple_domains, circular=current is not None))
 
-        # 2) Create temporary strands.
-        for vhidx, vh in self.helices.items():
-            # Since we removed the staple strands, at this point all of the helices should only have "scaffold" domains.
-            segments = []
-            scafSS = vh.domains
-            for strand in scafSS:
-                # in cadnano, start, end may be 16,95 (inclusive, inclusive) but in scadnano, it is 16,96 (inclusive, exclusive)
-                lo = strand.start
-                hi = strand.end - 1  # exclusive end
-                if len(segments) == 0:
-                    segments.append([lo, hi])  # insert 1st staple
-                elif segments[-1][1] == lo - 1:
-                    segments[-1][1] = hi  # extend
-                else:
-                    segments.append([lo, hi])  # insert another strand
+        scaffold_strands = [strand for strand in self.strands if strand.is_scaffold]
+        for strand in list(self.strands):
+            if not strand.is_scaffold:
+                self.remove_strand(strand)
+        for staple in staples:
+            for scaffold_strand in scaffold_strands:
+                if scaffold_strand.dna_sequence is not None and staple.overlaps(scaffold_strand):
+                    staple.assign_dna_complement_from(scaffold_strand)
+            self.add_strand(staple)
 
-            # At this point, we need to imagine each helix has a staple strand set.
-            epDict[vhidx] = []
-            for i in range(len(segments)):
-                lo, hi = segments[i]
-                epDict[vhidx].extend(segments[i])
+    def _autostaple_find_scaffold(self) -> dict[int, _ScaffoldOnHelix]:
+        # returns the scaffold on each helix that has any, or raises an error if there can be no staples for it
+        if not any(strand.is_scaffold for strand in self.strands):
+            raise IllegalDesignError(
+                "cannot autostaple because the design has no scaffold; "
+                "use Strand.set_scaffold to make a strand a scaffold"
+            )
+        scaffold: dict[int, _ScaffoldOnHelix] = {}
+        for idx, helix in self.helices.items():
+            domains = sorted((d for d in helix.domains if d.strand().is_scaffold), key=lambda d: d.start)
+            if len(domains) == 0:
+                continue
+            grid = self.groups[helix.group].grid
+            forward = domains[0].forward
+            if grid not in (Grid.square, Grid.honeycomb) or helix.grid_position is None:
+                raise IllegalDesignError(
+                    f"autostaple works only on a square or honeycomb grid, but helix {idx} is not on one"
+                )
+            if any(domain.forward != forward for domain in domains):
+                raise IllegalDesignError(
+                    f"cannot autostaple because the scaffold goes in both directions on helix {idx}"
+                )
+            if grid == Grid.honeycomb and forward != (sum(helix.grid_position) % 2 == 0):
+                raise IllegalDesignError(
+                    f"to autostaple on a honeycomb grid, the scaffold must go forward on helices whose grid "
+                    f"position has an even sum and in reverse on the others, but it goes "
+                    f"{'forward' if forward else 'in reverse'} on helix {idx}, which is at {helix.grid_position}"
+                )
+            scaffold[idx] = _ScaffoldOnHelix(domains)
+        return scaffold
 
-                is_forward = vhidx % 2 == 1
-                new_domain = Domain(helix=vhidx, forward=is_forward, start=lo, end=hi + 1)
-                new_strand = Strand(domains=[new_domain], is_scaffold=False)
-                self.add_strand(new_strand)
-
-        # 3) Determine where crossovers should be installed
-        for vhidx, vh in self.helices.items():
-            # Need the staple strands for THIS specific helix.
-            # Need the scaffold strands for THIS specific helix.
-            # Need a bool on whether or not the staple strand is forward (5 to 3)
-            # Need list of potential crossovers for THIS specific helix.
-
-            stapSS, scafSS = vh.get_strand_sets()
-            is5to3 = stapSS[0].is5to3()
-
-            potentialXovers = self.potential_crossover_list(vh)
-            for neighborVh, idx, strandType, isLowIdx in potentialXovers:
-                if strandType != "staple":
+    def _autostaple_possible_crossovers(
+        self, scaffold: dict[int, _ScaffoldOnHelix]
+    ) -> list[tuple[int, int, list[int]]]:
+        # returns pairs of neighboring helices, the one with forward scaffold first, and the offsets of possible
+        # staple crossovers between them. Each offset is that of the base to the right of the crossovers.
+        helix_at = {}
+        for idx in scaffold:
+            helix = self.helices[idx]
+            helix_at[helix.group, helix.grid_position] = idx
+        pairs = []
+        for (group, grid_position), idx in helix_at.items():
+            if not scaffold[idx].forward:
+                continue
+            period, neighbors = _AUTOSTAPLE_CROSSOVERS[self.groups[group].grid]
+            h, v = grid_position
+            for delta_h, delta_v, offset_in_period in neighbors:
+                neighbor = helix_at.get((group, (h + delta_h, v + delta_v)))
+                if neighbor is None or scaffold[neighbor].forward:
                     continue
+                start = scaffold[idx].stretches[0][0]
+                end = scaffold[idx].stretches[-1][1]
+                first = start + (offset_in_period - start) % period
+                pairs.append((idx, neighbor, list(range(first, end + 1, period))))
+        return pairs
 
-                if isLowIdx and is5to3:
-                    domain = self._get_domain_at(stapSS, idx)
-
-                    # Neighbor staple strand set
-                    neighborSS, _ = neighborVh.get_strand_sets()
-
-                    # neighborSS = [domain for domain in neighborVh.domains if (neighborVh.idx % 2 == 0 and not domain.forward) or (neighborVh.idx % 2 == 1 and domain.forward)]
-                    nDomain = self._get_domain_at(neighborSS, idx)
-                    if domain == None or nDomain == None:
-                        continue
-
-                    # check for bases on both strands at [idx-1:idx+3]
-                    if not (domain.start < idx and domain.end - 1 > idx + 1):
-                        continue
-                    if not (nDomain.start < idx and nDomain.end - 1 > idx + 1):
-                        continue
-
-                    # cehck for nearby scaffold xovers
-                    scafStrandL = self._get_domain_at(scafSS, idx - 4)
-                    scafStrandH = self._get_domain_at(scafSS, idx + 5)
-                    if scafStrandL:
-                        if scafStrandL.has_crossover_at(idx - 4):
-                            continue
-                    if scafStrandH:
-                        if scafStrandH.has_crossover_at(idx + 5):
-                            continue
-
-                    # disable edge xovers
-                    scafStrandL1 = self._get_domain_at(scafSS, idx - 1)
-                    scafStrandM = self._get_domain_at(scafSS, idx)
-                    scafStrandH1 = self._get_domain_at(scafSS, idx + 1)
-
-                    if scafStrandL1:
-                        if scafStrandL1.has_crossover_at(idx - 1) and not self._get_domain_at(vh.domains, idx - 2):
-                            continue
-                        if scafStrandL1.has_crossover_at(idx - 2) and not self._get_domain_at(vh.domains, idx - 3):
-                            continue
-                    if scafStrandM:
-                        if scafStrandM.has_crossover_at(idx - 1) and not self._get_domain_at(vh.domains, idx - 2):
-                            continue
-                        if scafStrandM.has_crossover_at(idx + 1) and not self._get_domain_at(vh.domains, idx + 2):
-                            continue
-                    if scafStrandH1:
-                        if scafStrandH1.has_crossover_at(idx + 1) and not self._get_domain_at(vh.domains, idx + 2):
-                            continue
-                        if scafStrandH1.has_crossover_at(idx + 2) and not self._get_domain_at(vh.domains, idx + 3):
-                            continue
-
-                    epDict[vhidx].extend([idx, idx + 1])
-                    epDict[neighborVh.idx].extend([idx, idx + 1])
-
-        # 4) Clear temporary staple strands
-        for s in list(self.strands):
-            if not s.is_scaffold:
-                self.remove_strand(s)
-        #
-        # # 5) AutoStaple pt.1 (Breaking the strands)
-        for vhidx, epList in epDict.items():
-            assert len(epList) % 2 == 0
-            epList = sorted(epList)
-            ssIdx = 0
-            domains = []
-            is_forward = vhidx % 2 == 1  # since these are staple strands, we want them going opposite.
-            for i in range(0, len(epList), 2):
-                lo, hi = epList[i : i + 2]
-
-                domain = Domain(vhidx, forward=is_forward, start=lo, end=hi + 1)
-                domains.append(domain)
-
-                strand = Strand(domains=[domain], is_scaffold=False)
-
-                self.add_strand(strand)
-                self.assign_dna_sequence(strand, is_forward, vhidx)
-                ssIdx += 1
-
-        # 6) Create crossovers wherever possible.
-        for vhidx, vh in self.helices.items():
-            stapSS, _ = vh.get_strand_sets()
-            is5to3 = stapSS[0].is5to3()
-            potentialXovers = self.potential_crossover_list(vh)
-
-            for neighborVh, idx, strandType, isLowIdx in potentialXovers:
-                if strandType != "staple":
-                    continue
-
-                # if (isLowIdx and is5to3):
-                if (isLowIdx and is5to3) or (not isLowIdx and not is5to3):
-                    domain = self._get_domain_at(stapSS, idx)
-
-                    neighborSS, _ = neighborVh.get_strand_sets()
-                    # neighborSS = [domain for domain in neighborVh.domains if
-                    #           (neighborVh.idx % 2 == 0 and not domain.forward) or (neighborVh.idx % 2 == 1 and domain.forward)]
-
-                    nDomain = self._get_domain_at(neighborSS, idx)
-                    if domain is None or nDomain is None:
-                        continue
-
-                    if idx in [domain.start, domain.end - 1] and idx in [nDomain.start, nDomain.end - 1]:
-                        # only install xovers on pre-split strands
-                        self.add_half_crossover(
-                            vhidx,
-                            neighborVh.idx,
-                            offset=idx,
-                            forward=not self.helix_is_even_parity(vhidx),
-                            offset2=idx,
-                            forward2=self.helix_is_even_parity(vhidx),
-                        )
-                        self.add_half_crossover(
-                            vhidx,
-                            neighborVh.idx,
-                            offset=idx + 1,
-                            forward=not self.helix_is_even_parity(vhidx),
-                            offset2=idx + 1,
-                            forward2=self.helix_is_even_parity(vhidx),
-                        )
-
-        # Re-Add Original Deletions
-        for vhidx, deletionIndices in deletions.items():
-            for deletionIdx in deletionIndices:
-                self.add_deletion(vhidx, deletionIdx)
+    @staticmethod
+    def _autostaple_crossover_fits(forward: _ScaffoldOnHelix, reverse: _ScaffoldOnHelix, offset: int) -> bool:
+        # returns whether staples can cross over between offset-1 and offset in the middle of the scaffold
+        for on_helix in (forward, reverse):
+            # there must be at least two bases on each side
+            if not any(start + 2 <= offset <= end - 2 for start, end in on_helix.stretches):
+                return False
+        # Like cadnano2, this looks for crossovers of the scaffold only on the helix on which staples go forward.
+        crossovers = reverse.crossovers
+        if offset - 5 in crossovers or offset + 4 in crossovers:
+            return False
+        # not near an end of the scaffold at which it crosses over
+        for near in (offset - 2, offset - 3):
+            if near in crossovers and not reverse.covers(near - 1):
+                return False
+        return not (offset + 1 in crossovers and not reverse.covers(offset + 2))
 
     def autobreak(
         self,
@@ -10379,6 +10339,42 @@ Setting raise_exception_if_plate_name_long=False does not avoid this error.
 
         (c, r) = helix.grid_position
         return self.is_even_parity(r, c)
+
+
+# After how many offsets the possible staple crossovers repeat, and for each neighbor of a helix on which the scaffold
+# goes forward: where it is relative to that helix (h and v), and the offset within the period of the base to the right of
+# the crossovers to it. From squarepart.py and honeycombpart.py of cadnano2 (https://github.com/douglaslab/cadnano2);
+# see LICENSE-cadnano2.txt.
+_AUTOSTAPLE_CROSSOVERS: dict[Grid, tuple[int, list[tuple[int, int, int]]]] = {
+    Grid.square: (32, [(1, 0, 0), (0, 1, 24), (-1, 0, 16), (0, -1, 8)]),
+    Grid.honeycomb: (21, [(1, 0, 7), (0, -1, 14), (-1, 0, 0)]),
+}
+
+
+class _ScaffoldOnHelix:
+    """The domains of scaffolds on one helix, used by :meth:`Design.autostaple`."""
+
+    domains: list[Domain]  # from left to right, all in the same direction
+    forward: bool
+    stretches: list[tuple[int, int]]  # start and (exclusive) end of each stretch without gaps, from left to right
+    crossovers: set[int]  # offsets with a crossover or loopout
+
+    def __init__(self, domains: list[Domain]) -> None:
+        self.domains = domains
+        self.forward = domains[0].forward
+        self.stretches = []
+        self.crossovers = set()
+        for domain in domains:
+            if len(self.stretches) > 0 and self.stretches[-1][1] == domain.start:
+                self.stretches[-1] = (self.stretches[-1][0], domain.end)
+            else:
+                self.stretches.append((domain.start, domain.end))
+            self.crossovers.update(
+                offset for offset in (domain.start, domain.end - 1) if domain.has_crossover_at(offset)
+            )
+
+    def covers(self, offset: int) -> bool:
+        return any(start <= offset < end for start, end in self.stretches)
 
 
 # -ln of the probability that a piece of a strand is bound, given the number of bases of the strand before the piece,
